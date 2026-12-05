@@ -3,7 +3,12 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider } from '../contexts/ToastContext'
-import { analyzeExamImages, listAiAttachmentInsights } from '../lib/api'
+import {
+  analyzeExamImages,
+  listAiAttachmentInsights,
+  listExamMistakeResolutions,
+  setMistakeResolution,
+} from '../lib/api'
 import type { AiAttachmentInsight, Attachment } from '../types/domain'
 import { AiImageAnalysisPanel } from './AiImageAnalysisPanel'
 
@@ -17,6 +22,8 @@ vi.mock('../lib/api', () => ({
         : (code ?? 'AI 图片分析失败，请稍后重试。'),
   analyzeExamImages: vi.fn(),
   listAiAttachmentInsights: vi.fn(),
+  listExamMistakeResolutions: vi.fn().mockResolvedValue([]),
+  setMistakeResolution: vi.fn().mockResolvedValue(undefined),
 }))
 
 const attachments: Attachment[] = [
@@ -52,12 +59,24 @@ function insight(overrides: Partial<AiAttachmentInsight> = {}): AiAttachmentInsi
   }
 }
 
-function renderPanel(options: { items?: Attachment[]; canAnalyze?: boolean } = {}) {
+function renderPanel(options: {
+  items?: Attachment[]
+  canAnalyze?: boolean
+  onQuoteToNote?: (snippet: string) => void
+  onOpenWorkbench?: (attachmentId: string) => void
+} = {}) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
   return render(
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <AiImageAnalysisPanel examId="exam-1" attachments={options.items ?? attachments} canAnalyze={options.canAnalyze ?? true} />
+        <AiImageAnalysisPanel
+          examId="exam-1"
+          attachments={options.items ?? attachments}
+          canAnalyze={options.canAnalyze ?? true}
+          currentUserId="user-1"
+          onOpenWorkbench={options.onOpenWorkbench}
+          onQuoteToNote={options.onQuoteToNote}
+        />
       </ToastProvider>
     </QueryClientProvider>,
   )
@@ -69,6 +88,8 @@ describe('AiImageAnalysisPanel', () => {
   beforeEach(() => {
     vi.mocked(listAiAttachmentInsights).mockReset()
     vi.mocked(analyzeExamImages).mockReset()
+    vi.mocked(listExamMistakeResolutions).mockReset().mockResolvedValue([])
+    vi.mocked(setMistakeResolution).mockReset().mockResolvedValue(undefined)
   })
 
   it('shows persisted summaries and clearly distinguishes cached, changed and pending images', async () => {
@@ -234,5 +255,48 @@ describe('AiImageAnalysisPanel', () => {
     renderPanel({ items: [attachments[0]], canAnalyze: false })
     expect(await screen.findByText('没有权限读取图片摘要')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /分析|重试|重新读取/ })).not.toBeInTheDocument()
+  })
+
+  it('renders structured details, allows toggling mistake resolution, and quotes into note', async () => {
+    const user = userEvent.setup()
+    const onQuote = vi.fn()
+    vi.mocked(listAiAttachmentInsights).mockResolvedValue([
+      insight({
+        details: {
+          document_type: 'answer_sheet',
+          overview: '单独的一段补充概览',
+          visible_scores: [{ label: '选择题', value: '50/60' }],
+          mistakes: [{
+            location: '第 18 题第 (2) 问',
+            observation: '忽略了导数分母不为零条件',
+            likely_cause: '步骤跳跃未检查定义域',
+            suggestion: '动笔前先标出定义域限制',
+          }],
+          annotations: ['红笔批注：注意分类讨论'],
+          study_signals: ['函数基础牢固'],
+          uncertainties: ['第 22 题涂改处略模糊'],
+        },
+      }),
+    ])
+
+    renderPanel({ items: [attachments[0]], canAnalyze: true, onQuoteToNote: onQuote })
+
+    expect(await screen.findByText('单独的一段补充概览')).toBeInTheDocument()
+    expect(screen.getByText(/50\/60/)).toBeInTheDocument()
+    expect(screen.getByText('第 18 题第 (2) 问')).toBeInTheDocument()
+    expect(screen.getByText('红笔批注：注意分类讨论')).toBeInTheDocument()
+    expect(screen.getByText('函数基础牢固')).toBeInTheDocument()
+    expect(screen.getByText('第 22 题涂改处略模糊')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '标记攻克' }))
+    await waitFor(() => expect(setMistakeResolution).toHaveBeenCalledWith(expect.objectContaining({
+      examId: 'exam-1',
+      attachmentId: 'attachment-current',
+      resolved: true,
+    })))
+
+    await user.click(screen.getByRole('button', { name: '引用入心得' }))
+    expect(onQuote).toHaveBeenCalledTimes(1)
+    expect(onQuote.mock.calls[0][0]).toContain('忽略了导数分母不为零条件')
   })
 })

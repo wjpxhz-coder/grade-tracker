@@ -14,6 +14,8 @@ export function AttachmentTile({
   onRefreshUrls,
   useBatchUrls = false,
   batchError = false,
+  onOpen,
+  mistakeBadge,
 }: {
   attachment: Attachment
   onDelete: () => void
@@ -22,6 +24,8 @@ export function AttachmentTile({
   onRefreshUrls?: () => Promise<void> | void
   useBatchUrls?: boolean
   batchError?: boolean
+  onOpen?: (triggerEl: HTMLButtonElement | null) => void
+  mistakeBadge?: { resolved: number; total: number } | null
 }) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -114,7 +118,7 @@ export function AttachmentTile({
     }
   }
 
-  const lightboxNode = open && urls?.full ? (
+  const lightboxNode = !onOpen && open && urls?.full ? (
     <div className="lightbox" onMouseDown={(event) => { if (event.target === event.currentTarget) setOpen(false) }}>
       <div
         ref={dialogRef}
@@ -149,7 +153,10 @@ export function AttachmentTile({
         ref={openButtonRef}
         className="attachment-tile__image"
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          if (onOpen) onOpen(openButtonRef.current)
+          else setOpen(true)
+        }}
         onMouseEnter={preloadFullImage}
         onFocus={preloadFullImage}
         onTouchStart={preloadFullImage}
@@ -173,7 +180,14 @@ export function AttachmentTile({
         <i><Maximize2 size={15} aria-hidden="true" /></i>
       </button>
       <div>
-        <span>{attachment.subject ? `${SUBJECT_LABELS[attachment.subject]} · ` : ''}{ATTACHMENT_CATEGORY_LABELS[attachment.category]}</span>
+        <span>
+          {attachment.subject ? `${SUBJECT_LABELS[attachment.subject]} · ` : ''}{ATTACHMENT_CATEGORY_LABELS[attachment.category]}
+          {mistakeBadge && mistakeBadge.total > 0 ? (
+            <em className={`attachment-tile__mistake-badge${mistakeBadge.resolved === mistakeBadge.total ? ' attachment-tile__mistake-badge--done' : ''}`}>
+              订正 {mistakeBadge.resolved}/{mistakeBadge.total}
+            </em>
+          ) : null}
+        </span>
         <small>第 {attachment.page_order + 1} 页</small>
         {canEdit ? <button type="button" onClick={onDelete} aria-label={`删除${attachment.original_name}`}><Trash2 size={15} /></button> : null}
       </div>

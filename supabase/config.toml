@@ -28,3 +28,13 @@ verify_jwt = false
 # Browser preflight requests do not carry a JWT. The function validates the
 # bearer token with Auth itself, then uses that token for all RLS-protected reads.
 verify_jwt = false
+
+[functions.scan-exam-scores]
+# Browser preflight requests do not carry a JWT. The function validates the
+# bearer token with Auth itself, then uses that token for all RLS-protected reads.
+verify_jwt = false
+
+[functions.generate-growth-letter]
+# Browser preflight requests do not carry a JWT. The function validates the
+# bearer token with Auth itself, then uses that token for all RLS-protected reads.
+verify_jwt = false

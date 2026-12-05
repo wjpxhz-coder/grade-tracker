@@ -94,7 +94,7 @@ describe('AppShell navigation', () => {
   it('gives desktop navigation links explicit accessible names', () => {
     renderShell('/')
     const desktopNav = screen.getByRole('navigation', { name: '主要导航' })
-    for (const label of ['总览', '考试', '添加', '设置']) {
+    for (const label of ['总览', '考试', '添加', '复盘', '设置']) {
       const link = desktopNav.querySelector(`a[aria-label="${label}"]`)
       expect(link).not.toBeNull()
     }

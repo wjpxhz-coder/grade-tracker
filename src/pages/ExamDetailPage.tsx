@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CalendarDays, Edit3, History, ImagePlus, LoaderCircle, LockKeyhole, MessageSquarePlus, RotateCcw, Trash2, Upload, Users, X } from 'lucide-react'
+import { ArrowLeft, CalendarDays, Edit3, History, ImagePlus, LoaderCircle, LockKeyhole, MessageSquarePlus, PanelRightOpen, RotateCcw, Trash2, Upload, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -8,17 +8,22 @@ import { AttachmentTile } from '../components/AttachmentTile'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ErrorState } from '../components/ErrorState'
 import { PageSkeleton } from '../components/PageSkeleton'
+import { PaperCorrectionWorkbench } from '../components/PaperCorrectionWorkbench'
 import { ProfileAvatar } from '../components/ProfileAvatar'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import {
   addNote,
+  analyzeExamImages,
   createBatchAttachmentUrls,
   deleteNote,
   getExamDetails,
+  listAiAttachmentInsights,
+  listExamMistakeResolutions,
   listExams,
   listSubjectScores,
   restoreExam,
+  setMistakeResolution,
   softDeleteAttachment,
   softDeleteExam,
   updateNote,
@@ -27,8 +32,9 @@ import {
 import { ATTACHMENT_CATEGORY_LABELS, SUBJECT_LABELS } from '../lib/constants'
 import { formatDate, formatDateTime, formatScore } from '../lib/format'
 import { deriveComparableExamInsights, type ComparableExamInsight } from '../lib/insights'
+import { computeMistakeFingerprint, selectPreferredInsights } from '../lib/mistakeAtlas'
 import { calculateRankPercentile, calculateScoreRate, type SubjectCode } from '../lib/score'
-import type { Attachment, AttachmentCategory, AuditEvent, ExamNote, Profile } from '../types/domain'
+import type { AiAttachmentInsight, Attachment, AttachmentCategory, AuditEvent, ExamNote, Profile } from '../types/domain'
 
 const AUDIT_FIELD_LABELS: Record<string, string> = {
   title: '名称', exam_date: '日期', kind: '类型', primary_subject: '科目',
@@ -195,7 +201,12 @@ export function ExamDetailPage() {
   const [auditOpen, setAuditOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
   const [confirmBusy, setConfirmBusy] = useState(false)
+  const [workbenchAttachmentId, setWorkbenchAttachmentId] = useState<string | null>(null)
+  const [analyzingAttachmentId, setAnalyzingAttachmentId] = useState<string | null>(null)
+  const [togglingFingerprint, setTogglingFingerprint] = useState<string | null>(null)
   const auditButtonRef = useRef<HTMLButtonElement>(null)
+  const workbenchButtonRef = useRef<HTMLButtonElement | null>(null)
+  const noteTextareaRef = useRef<HTMLTextAreaElement>(null)
   const closeAudit = useCallback(() => setAuditOpen(false), [])
   const query = useQuery({ queryKey: ['exam', examId], queryFn: () => getExamDetails(examId!), enabled: Boolean(examId) })
   const exam = query.data
@@ -217,6 +228,30 @@ export function ExamDetailPage() {
     enabled: Boolean(exam && exam.attachments.length > 0),
     staleTime: 8 * 60 * 1000,
   })
+  const aiInsightsQuery = useQuery({
+    queryKey: ['ai-attachment-insights', examId],
+    queryFn: () => listAiAttachmentInsights(examId!),
+    enabled: Boolean(examId && exam && exam.attachments.length > 0),
+    staleTime: 60 * 1000,
+  })
+  const mistakeResolutionsQuery = useQuery({
+    queryKey: ['ai-mistake-resolutions', examId],
+    queryFn: () => listExamMistakeResolutions(examId!),
+    enabled: Boolean(examId && exam && exam.attachments.length > 0),
+    staleTime: 60 * 1000,
+  })
+  const preferredInsightMap = useMemo(() => {
+    const shaMap = new Map((exam?.attachments ?? []).map((att) => [att.id, att.sha256]))
+    const list = selectPreferredInsights(aiInsightsQuery.data ?? [], shaMap)
+    return new Map<string, AiAttachmentInsight>(list.map((item) => [item.attachment_id, item]))
+  }, [aiInsightsQuery.data, exam?.attachments])
+  const resolvedSet = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of mistakeResolutionsQuery.data ?? []) {
+      set.add(`${item.attachment_id}:${item.mistake_fingerprint}`)
+    }
+    return set
+  }, [mistakeResolutionsQuery.data])
   const comparableInsight = useMemo(() => {
     if (!exam || !historyQuery.data || !historyScoresQuery.data) return undefined
     return deriveComparableExamInsights(historyQuery.data, historyScoresQuery.data).get(exam.id)
@@ -263,6 +298,77 @@ export function ExamDetailPage() {
     onSuccess: async () => { await invalidate(); showToast('考试记录已恢复', 'success') },
     onError: (error) => showToast(error.message, 'error'),
   })
+
+  async function handleToggleMistake(attachmentId: string, fingerprint: string, resolved: boolean) {
+    if (!exam || !user) return
+    setTogglingFingerprint(fingerprint)
+    try {
+      await setMistakeResolution({
+        examId: exam.id,
+        attachmentId,
+        mistakeFingerprint: fingerprint,
+        resolvedBy: user.id,
+        resolved,
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ai-mistake-resolutions', exam.id] }),
+        queryClient.invalidateQueries({ queryKey: ['ai-mistake-atlas'] }),
+      ])
+      showToast(resolved ? '已标记为已攻克' : '已恢复为待攻克', 'success')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '更新状态失败', 'error')
+    } finally {
+      setTogglingFingerprint(null)
+    }
+  }
+
+  async function handleQuoteToNote(snippet: string, mode: 'draft' | 'save' = 'draft') {
+    if (!exam || !user) return
+    if (mode === 'save') {
+      try {
+        await addNote(exam.id, user.id, snippet.slice(0, 4000))
+        await invalidate()
+        showToast('已直接写入心得时间线', 'success')
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : '保存心得失败', 'error')
+      }
+      return
+    }
+    const appendText = (base: string) => {
+      const joined = base.trim() ? `${base.trim()}\n\n${snippet}` : snippet
+      return joined.slice(0, 4000)
+    }
+    if (editingNote) {
+      setEditingNote({ ...editingNote, content: appendText(editingNote.content) })
+    } else {
+      setNewNote((current) => appendText(current))
+    }
+    showToast('已引用到心得输入框，关闭订正台后可继续补充并提交', 'success')
+    if (!workbenchAttachmentId) {
+      noteTextareaRef.current?.focus()
+    }
+  }
+
+  async function handleAnalyzeAttachmentFromWorkbench(attachmentId: string, force: boolean) {
+    if (!exam) return
+    setAnalyzingAttachmentId(attachmentId)
+    try {
+      const result = await analyzeExamImages({ examId: exam.id, attachmentIds: [attachmentId], force })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ai-attachment-insights', exam.id] }),
+        queryClient.invalidateQueries({ queryKey: ['ai-mistake-atlas'] }),
+      ])
+      if (result.counts.failed > 0) {
+        showToast('这张图片识别失败，请稍后重试', 'error')
+      } else {
+        showToast('AI 错题诊断已生成', 'success')
+      }
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'AI 分析失败', 'error')
+    } finally {
+      setAnalyzingAttachmentId(null)
+    }
+  }
 
   async function handleFiles(files: FileList | null) {
     if (!files?.length || !exam || !user) return
@@ -436,38 +542,64 @@ export function ExamDetailPage() {
         <section className="panel detail-section">
           <div className="section-heading">
             <div><p className="eyebrow">试卷与答题卡</p><h2>图片资料</h2></div>
-            {canEdit ? (
-              <div className="upload-actions">
-                {exam.kind === 'comprehensive' ? (
-                  <select aria-label="图片所属科目" value={attachmentSubject} onChange={(event) => setAttachmentSubject(event.target.value as SubjectCode | '')}>
-                    <option value="">不指定科目</option>
-                    {Object.entries(SUBJECT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                  </select>
-                ) : null}
-                <select aria-label="图片类别" value={category} onChange={(event) => setCategory(event.target.value as AttachmentCategory)}>
-                  {Object.entries(ATTACHMENT_CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                </select>
-                <button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()} disabled={Boolean(uploadStatus)}>
-                  {uploadStatus ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />}{uploadStatus || '上传图片'}
+            <div className="upload-actions">
+              {exam.attachments.length ? (
+                <button
+                  type="button"
+                  className="button button--secondary"
+                  onClick={(event) => {
+                    workbenchButtonRef.current = event.currentTarget
+                    setWorkbenchAttachmentId(exam.attachments[0].id)
+                  }}
+                >
+                  <PanelRightOpen size={16} aria-hidden="true" />
+                  对照订正台
                 </button>
-                <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple onChange={(event) => void handleFiles(event.target.files)} />
-              </div>
-            ) : null}
+              ) : null}
+              {canEdit ? (
+                <>
+                  {exam.kind === 'comprehensive' ? (
+                    <select aria-label="图片所属科目" value={attachmentSubject} onChange={(event) => setAttachmentSubject(event.target.value as SubjectCode | '')}>
+                      <option value="">不指定科目</option>
+                      {Object.entries(SUBJECT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                    </select>
+                  ) : null}
+                  <select aria-label="图片类别" value={category} onChange={(event) => setCategory(event.target.value as AttachmentCategory)}>
+                    {Object.entries(ATTACHMENT_CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                  <button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()} disabled={Boolean(uploadStatus)}>
+                    {uploadStatus ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />}{uploadStatus || '上传图片'}
+                  </button>
+                  <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple onChange={(event) => void handleFiles(event.target.files)} />
+                </>
+              ) : null}
+            </div>
           </div>
           {exam.attachments.length ? (
             <div className="attachment-grid">
-              {exam.attachments.map((attachment) => (
-                <AttachmentTile
-                  key={attachment.id}
-                  attachment={attachment}
-                  canEdit={canEdit}
-                  signedUrls={batchUrlsQuery.data?.[attachment.id]}
-                  useBatchUrls
-                  batchError={batchUrlsQuery.isError}
-                  onRefreshUrls={() => void batchUrlsQuery.refetch()}
-                  onDelete={() => setConfirmAction({ type: 'attachment', attachment })}
-                />
-              ))}
+              {exam.attachments.map((attachment) => {
+                const mistakes = preferredInsightMap.get(attachment.id)?.details?.mistakes ?? []
+                const resolvedCount = mistakes.filter((m) =>
+                  resolvedSet.has(`${attachment.id}:${computeMistakeFingerprint(m.location, m.observation)}`),
+                ).length
+                return (
+                  <AttachmentTile
+                    key={attachment.id}
+                    attachment={attachment}
+                    canEdit={canEdit}
+                    signedUrls={batchUrlsQuery.data?.[attachment.id]}
+                    useBatchUrls
+                    batchError={batchUrlsQuery.isError}
+                    onRefreshUrls={() => void batchUrlsQuery.refetch()}
+                    mistakeBadge={mistakes.length ? { resolved: resolvedCount, total: mistakes.length } : null}
+                    onOpen={(triggerEl) => {
+                      workbenchButtonRef.current = triggerEl
+                      setWorkbenchAttachmentId(attachment.id)
+                    }}
+                    onDelete={() => setConfirmAction({ type: 'attachment', attachment })}
+                  />
+                )
+              })}
             </div>
           ) : (
             <div className="empty-inline">
@@ -478,7 +610,18 @@ export function ExamDetailPage() {
           )}
         </section>
 
-        <AiImageAnalysisPanel key={exam.id} examId={exam.id} attachments={exam.attachments} canAnalyze={canEdit} />
+        <AiImageAnalysisPanel
+          key={exam.id}
+          examId={exam.id}
+          attachments={exam.attachments}
+          canAnalyze={canEdit}
+          currentUserId={user?.id}
+          onOpenWorkbench={(attachmentId) => {
+            workbenchButtonRef.current = null
+            setWorkbenchAttachmentId(attachmentId)
+          }}
+          onQuoteToNote={(snippet) => void handleQuoteToNote(snippet, 'draft')}
+        />
 
         <section className="panel detail-section">
           <div className="section-heading"><div><p className="eyebrow">心得时间线</p><h2>当时怎么想</h2></div></div>
@@ -487,6 +630,7 @@ export function ExamDetailPage() {
               <ProfileAvatar profile={profileMap.get(user!.id)} />
               <div>
                 <textarea
+                  ref={noteTextareaRef}
                   aria-label="写下考试心得"
                   value={editingNote?.content ?? newNote}
                   onChange={(event) => editingNote ? setEditingNote({ ...editingNote, content: event.target.value }) : setNewNote(event.target.value)}
@@ -533,6 +677,23 @@ export function ExamDetailPage() {
       </div>
 
       <AuditDrawer open={auditOpen} onClose={closeAudit} events={exam.audit_events} profileMap={profileMap} returnFocusRef={auditButtonRef} />
+      <PaperCorrectionWorkbench
+        open={Boolean(workbenchAttachmentId)}
+        attachments={exam.attachments}
+        initialAttachmentId={workbenchAttachmentId}
+        signedUrlsMap={batchUrlsQuery.data}
+        onRefreshUrls={() => void batchUrlsQuery.refetch()}
+        insightsMap={preferredInsightMap}
+        resolutions={mistakeResolutionsQuery.data ?? []}
+        canEdit={canEdit}
+        onToggleMistake={(attId, fp, nextResolved) => void handleToggleMistake(attId, fp, nextResolved)}
+        onQuoteToNote={(snippet, mode) => handleQuoteToNote(snippet, mode)}
+        onAnalyzeAttachment={handleAnalyzeAttachmentFromWorkbench}
+        analyzingAttachmentId={analyzingAttachmentId}
+        togglingFingerprint={togglingFingerprint}
+        returnFocusRef={workbenchButtonRef}
+        onClose={() => setWorkbenchAttachmentId(null)}
+      />
       <ConfirmDialog
         open={Boolean(confirmAction)}
         title={confirmCopy.title}

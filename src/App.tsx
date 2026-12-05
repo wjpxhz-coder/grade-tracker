@@ -5,6 +5,7 @@ import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { AppShell } from './components/AppShell'
 import { LoadingScreen } from './components/LoadingScreen'
 import { AuthProvider, useAuth } from './contexts/AuthContext'
+import { NavigationGuardProvider } from './contexts/NavigationGuardContext'
 import { StudentScopeProvider } from './contexts/StudentScopeContext'
 import { ToastProvider } from './contexts/ToastContext'
 import { ThemeProvider } from './contexts/ThemeContext'
@@ -14,6 +15,7 @@ const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ 
 const ExamDetailPage = lazy(() => import('./pages/ExamDetailPage').then((m) => ({ default: m.ExamDetailPage })))
 const ExamFormPage = lazy(() => import('./pages/ExamFormPage').then((m) => ({ default: m.ExamFormPage })))
 const ExamsPage = lazy(() => import('./pages/ExamsPage').then((m) => ({ default: m.ExamsPage })))
+const InsightsPage = lazy(() => import('./pages/InsightsPage').then((m) => ({ default: m.InsightsPage })))
 const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })))
 const ReplayPage = lazy(() => import('./pages/ReplayPage').then((m) => ({ default: m.ReplayPage })))
@@ -62,6 +64,7 @@ function AppRoutes() {
             <Route path="exams/new" element={<ExamFormPage />} />
             <Route path="exams/:examId" element={<ExamDetailPage />} />
             <Route path="exams/:examId/edit" element={<ExamFormPage />} />
+            <Route path="insights" element={<InsightsPage />} />
             <Route path="trash" element={<TrashPage />} />
             <Route path="settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
@@ -79,7 +82,9 @@ export default function App() {
         <QueryClientProvider client={queryClient}>
           <HashRouter>
             <ToastProvider>
-              <AuthProvider><StudentScopeProvider><AppRoutes /></StudentScopeProvider></AuthProvider>
+              <NavigationGuardProvider>
+                <AuthProvider><StudentScopeProvider><AppRoutes /></StudentScopeProvider></AuthProvider>
+              </NavigationGuardProvider>
             </ToastProvider>
           </HashRouter>
         </QueryClientProvider>
