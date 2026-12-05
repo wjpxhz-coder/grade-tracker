@@ -22,15 +22,6 @@ export interface ParsedExamScoreText {
   warnings: string[]
 }
 
-const SUBJECT_ALIASES: Array<{ code: SubjectCode; pattern: RegExp }> = [
-  { code: 'chinese', pattern: /(?:^|[\s,，;；|｜/])(语文|语)(?=[\s:：/|｜\d]|$)/ },
-  { code: 'math', pattern: /(?:^|[\s,，;；|｜/])(数学|数)(?=[\s:：/|｜\d]|$)/ },
-  { code: 'english', pattern: /(?:^|[\s,，;；|｜/])(英语|外语|英)(?=[\s:：/|｜\d]|$)/ },
-  { code: 'biology', pattern: /(?:^|[\s,，;；|｜/])(生物|生)(?=[\s:：/|｜\d]|$)/ },
-  { code: 'chemistry', pattern: /(?:^|[\s,，;；|｜/])(化学|化)(?=[\s:：/|｜\d]|$)/ },
-  { code: 'physics', pattern: /(?:^|[\s,，;；|｜/])(物理|物)(?=[\s:：/|｜\d]|$)/ },
-]
-
 function detectSubjectTokens(line: string): Array<{ code: SubjectCode; index: number; end: number }> {
   const hits: Array<{ code: SubjectCode; index: number; end: number }> = []
   const re = /(语文|数学|英语|外语|生物|化学|物理|(?<![\u4e00-\u9fa5A-Za-z0-9])[语数英物化生](?=[\s:：/\d]|$))/g
@@ -303,5 +294,3 @@ export function parseExamScoreText(rawText: string): ParsedExamScoreText {
   result.warnings = [...warnings]
   return result
 }
-
-void SUBJECT_ALIASES

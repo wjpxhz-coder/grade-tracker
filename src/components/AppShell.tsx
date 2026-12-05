@@ -1,6 +1,6 @@
 import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Sprout } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { GuardedLink } from './GuardedLink'
@@ -62,8 +62,6 @@ function ExamNavIcon({ size = 22, active = false, strokeWidth = 2, 'aria-hidden'
     />
   )
 }
-
-import { Outlet } from 'react-router-dom'
 
 function PlusNavIcon({ size = 24, strokeWidth = 2.4, 'aria-hidden': ariaHidden }: NavIconProps) {
   return (

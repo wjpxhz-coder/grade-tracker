@@ -962,7 +962,8 @@ time,
   color: var(--muted);
   font-size: .8125rem;
 }
-.metric-tabs button[aria-selected='true'] {
+.metric-tabs button[aria-selected='true'],
+.metric-tabs button[aria-checked='true'] {
   border-color: color-mix(in srgb, var(--sage) 25%, var(--line));
   background: var(--sage-soft);
   color: var(--sage-dark);
@@ -2470,7 +2471,7 @@ time,
     max-width: 440px;
     margin: 0 auto;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(5, 1fr);
     align-items: center;
     min-height: 64px;
     padding: 6px 8px;

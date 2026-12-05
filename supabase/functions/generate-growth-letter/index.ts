@@ -451,7 +451,11 @@ Deno.serve(async (request) => {
         .in("exam_id", examIds)
         .is("attachment.deleted_at", null)
         .order("updated_at", { ascending: false }),
-      userClient.from("ai_mistake_resolutions").select("exam_id, attachment_id, mistake_fingerprint").in("exam_id", examIds),
+      userClient
+        .from("ai_mistake_resolutions")
+        .select("exam_id, attachment_id, mistake_fingerprint, attachment:attachments!inner(id, deleted_at)")
+        .in("exam_id", examIds)
+        .is("attachment.deleted_at", null),
     ]);
 
     if (scoresRes.error || notesRes.error || insightsRes.error || resolutionsRes.error) {
@@ -463,7 +467,7 @@ Deno.serve(async (request) => {
       (sum, row) => sum + (Array.isArray(row.details?.mistakes) ? row.details.mistakes.length : 0),
       0,
     );
-    const resolvedCount = (resolutionsRes.data ?? []).length;
+    const resolvedCount = Math.min(totalMistakeCount, (resolutionsRes.data ?? []).length);
 
     const { fingerprintInput, promptPayloadJson } = buildLetterDigestPayload({
       studentName,

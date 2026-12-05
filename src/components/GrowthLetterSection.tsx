@@ -148,7 +148,6 @@ export function GrowthLetterSection({
                 type="button"
                 role="radio"
                 aria-checked={periodKey === period.key}
-                aria-selected={periodKey === period.key}
                 onClick={() => setPeriodKey(period.key)}
                 title={period.hint}
               >
