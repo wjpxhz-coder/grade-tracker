@@ -2,6 +2,7 @@ import {
   ArrowRight,
   BookOpenCheck,
   CalendarDays,
+  Dna,
   Play,
   Plus,
   TrendingUp,
@@ -203,6 +204,14 @@ export function DashboardPage() {
               >
                 <Play size={13} className="trend-replay-btn__icon" fill="currentColor" aria-hidden="true" />
                 <span>动态回放</span>
+              </Link>
+              <Link
+                to="/insights"
+                className="trend-datapoints-btn"
+                title="查看跨考试错题基因图谱、考前避坑清单与 AI 阶段成长来信"
+              >
+                <Dna size={14} aria-hidden="true" />
+                <span>错题复盘</span>
               </Link>
               <button
                 type="button"

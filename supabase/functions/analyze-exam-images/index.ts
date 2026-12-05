@@ -1,6 +1,10 @@
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createAuthClient, createUserClient } from "./client.ts";
-import { topLevelProviderError } from "./provider-error.ts";
+import {
+  remainingAttemptTimeoutMs,
+  shouldStopBatchForError,
+  topLevelProviderError,
+} from "./provider-error.ts";
 import { configuredDailyLimit, consumeRateLimit } from "./rate-limit.ts";
 
 const ATTACHMENT_BUCKET = "exam-attachments";
@@ -11,7 +15,9 @@ const MAX_ATTACHMENTS = 4;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 32 * 1024;
 const MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024;
-const PROVIDER_TIMEOUT_MS = 75_000;
+const PROVIDER_TIMEOUT_MS = 55_000;
+const REQUEST_BUDGET_MS = 115_000;
+const MIN_ATTEMPT_BUDGET_MS = 15_000;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://chengji.kdns.fr",
@@ -459,7 +465,7 @@ async function sha256Hex(bytes: Uint8Array): Promise<string> {
 async function readLimitedResponse(response: Response): Promise<string> {
   const declaredLength = Number(response.headers.get("content-length") ?? 0);
   if (declaredLength > MAX_PROVIDER_RESPONSE_BYTES) {
-    throw new ProviderError("invalid_provider_response", response.status, true);
+    throw new ProviderError("invalid_provider_response", response.status, false);
   }
   if (!response.body) return "";
 
@@ -476,7 +482,7 @@ async function readLimitedResponse(response: Response): Promise<string> {
       throw new ProviderError(
         "invalid_provider_response",
         response.status,
-        true,
+        false,
       );
     }
     chunks.push(value);
@@ -521,9 +527,10 @@ async function providerPost(
   endpoint: string,
   apiKey: string,
   payload: JsonRecord,
+  timeoutMs: number,
 ): Promise<JsonRecord> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   let text: string;
 
@@ -565,7 +572,7 @@ async function providerPost(
         throw new ProviderError(
           "invalid_provider_response",
           response.status,
-          true,
+          false,
         );
       }
     }
@@ -584,7 +591,7 @@ async function providerPost(
   }
 
   if (!isRecord(parsed)) {
-    throw new ProviderError("invalid_provider_response", response.status, true);
+    throw new ProviderError("invalid_provider_response", response.status, false);
   }
   return parsed;
 }
@@ -774,12 +781,14 @@ async function analyzeWithProvider(
   endpoints: ProviderEndpoints,
   apiKey: string,
   preferredApi: ProviderApiMode,
+  timeoutMs: number,
 ): Promise<{ result: ProviderResult; api: ProviderApiMode }> {
   if (preferredApi === "chat") {
     const response = await providerPost(
       endpoints.chatCompletions,
       apiKey,
       chatPayload(dataUrl),
+      timeoutMs,
     );
     return { result: parseChatResult(response), api: "chat" };
   }
@@ -789,6 +798,7 @@ async function analyzeWithProvider(
       endpoints.responses,
       apiKey,
       responsesPayload(dataUrl),
+      timeoutMs,
     );
     return { result: parseResponsesResult(response), api: "responses" };
   } catch (error) {
@@ -799,6 +809,7 @@ async function analyzeWithProvider(
       endpoints.chatCompletions,
       apiKey,
       chatPayload(dataUrl),
+      timeoutMs,
     );
     return { result: parseChatResult(response), api: "chat" };
   }
@@ -928,6 +939,7 @@ async function parseRequestBody(request: Request): Promise<{
 }
 
 Deno.serve(async (request) => {
+  const requestStartedAt = Date.now();
   const cors = corsHeaders(request);
   if (!cors) return jsonResponse(request, { error: "origin_not_allowed" }, 403);
 
@@ -1137,6 +1149,17 @@ Deno.serve(async (request) => {
           }
         }
 
+        const attemptTimeoutMs = remainingAttemptTimeoutMs(
+          requestStartedAt,
+          Date.now(),
+          REQUEST_BUDGET_MS,
+          PROVIDER_TIMEOUT_MS,
+          MIN_ATTEMPT_BUDGET_MS,
+        );
+        if (attemptTimeoutMs === null) {
+          throw new ProviderError("provider_timeout", null, true);
+        }
+
         const rateLimitAllowed = await consumeRateLimit(
           adminClient,
           authData.user.id,
@@ -1154,6 +1177,7 @@ Deno.serve(async (request) => {
           endpoints,
           providerApiKey,
           preferredApi,
+          attemptTimeoutMs,
         );
         preferredApi = analyzed.api;
         const insight = await upsertInsight(
@@ -1188,13 +1212,13 @@ Deno.serve(async (request) => {
           error: code,
         });
         if (
-          (error instanceof ProviderError && error.stopBatch) ||
-          [
-            "cache_read_failed",
-            "summary_save_failed",
-            "daily_rate_limited",
-          ].includes(code)
-        ) stopCode = code;
+          shouldStopBatchForError(
+            code,
+            error instanceof ProviderError && error.stopBatch,
+          )
+        ) {
+          stopCode = code;
+        }
         console.error("analyze-exam-images item failed", {
           code,
           providerStatus: error instanceof ProviderError

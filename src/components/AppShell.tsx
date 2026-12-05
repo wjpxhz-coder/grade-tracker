@@ -1,8 +1,9 @@
-import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sprout } from 'lucide-react'
+import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Sprout } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { Link, Outlet, useLocation } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
+import { GuardedLink } from './GuardedLink'
 import { ProfileAvatar } from './ProfileAvatar'
 import { PersonSwitch } from './PersonSwitch'
 
@@ -62,11 +63,24 @@ function ExamNavIcon({ size = 22, active = false, strokeWidth = 2, 'aria-hidden'
   )
 }
 
+import { Outlet } from 'react-router-dom'
+
 function PlusNavIcon({ size = 24, strokeWidth = 2.4, 'aria-hidden': ariaHidden }: NavIconProps) {
   return (
     <Plus
       size={size}
       strokeWidth={strokeWidth}
+      aria-hidden={ariaHidden}
+      className="nav-icon"
+    />
+  )
+}
+
+function InsightsNavIcon({ size = 22, active = false, strokeWidth = 2, 'aria-hidden': ariaHidden }: NavIconProps) {
+  return (
+    <Sparkles
+      size={size}
+      strokeWidth={active ? 2.3 : strokeWidth}
       aria-hidden={ariaHidden}
       className="nav-icon"
     />
@@ -96,6 +110,7 @@ const navItems: NavItem[] = [
   { to: '/', label: '总览', icon: HomeNavIcon, end: true },
   { to: '/exams', label: '考试', icon: ExamNavIcon, end: true },
   { to: '/exams/new', label: '添加', icon: PlusNavIcon, primary: true, end: true },
+  { to: '/insights', label: '复盘', icon: InsightsNavIcon, end: true },
   { to: '/settings', label: '设置', icon: SettingsNavIcon },
 ]
 
@@ -103,7 +118,7 @@ export function AppShell() {
   const { profile, profiles } = useAuth()
   const { studentId, setStudentId } = useStudentScope()
   const location = useLocation()
-  const showScope = location.pathname === '/' || location.pathname === '/exams'
+  const showScope = location.pathname === '/' || location.pathname === '/exams' || location.pathname === '/insights'
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('sidebar_collapsed') === 'true'
@@ -170,10 +185,10 @@ export function AppShell() {
       <button className="skip-link" type="button" onClick={() => document.getElementById('app-content')?.focus()}>跳到主要内容</button>
       <aside className="side-nav" aria-label="桌面端侧边栏">
         <div className="side-nav__header">
-          <Link className="brand-mark" to="/" aria-label="我们的成绩手账，返回总览">
+          <GuardedLink className="brand-mark" to="/" aria-label="我们的成绩手账，返回总览">
             <span><Sprout size={20} aria-hidden="true" /></span>
             <div><strong>我们的成绩手账</strong><small>一起看见成长</small></div>
-          </Link>
+          </GuardedLink>
           <button
             type="button"
             className="side-nav__collapse-btn"
@@ -188,7 +203,7 @@ export function AppShell() {
           {navItems.map(({ to, label, icon: Icon, primary }) => {
             const active = isSectionActive(to)
             return (
-              <Link
+              <GuardedLink
                 key={to}
                 to={to}
                 aria-label={label}
@@ -198,14 +213,14 @@ export function AppShell() {
               >
                 <Icon size={20} active={active} aria-hidden="true" />
                 <span>{label}</span>
-              </Link>
+              </GuardedLink>
             )
           })}
         </nav>
-        <Link to="/settings" className="side-nav__profile" aria-label="打开账号设置">
+        <GuardedLink to="/settings" className="side-nav__profile" aria-label="打开账号设置">
           <ProfileAvatar profile={profile} />
           <div><strong>{profile?.display_name ?? '成长记录者'}</strong><small>已安全登录</small></div>
-        </Link>
+        </GuardedLink>
       </aside>
 
       {isSidebarCollapsed && (
@@ -235,7 +250,7 @@ export function AppShell() {
                 <span>展开侧边栏</span>
               </button>
             )}
-            <Link className="mobile-brand" to="/" aria-label="返回总览"><span><Sprout size={18} aria-hidden="true" /></span><strong>成绩手账</strong></Link>
+            <GuardedLink className="mobile-brand" to="/" aria-label="返回总览"><span><Sprout size={18} aria-hidden="true" /></span><strong>成绩手账</strong></GuardedLink>
             {showScope ? (
               <div className="shell-scope">
                 <span className="shell-scope__label">查看范围</span>
@@ -254,7 +269,7 @@ export function AppShell() {
         {navItems.map(({ to, label, icon: Icon, primary }) => {
           const active = isSectionActive(to)
           return (
-            <Link
+            <GuardedLink
               key={to}
               to={to}
               aria-current={active ? 'page' : undefined}
@@ -271,7 +286,7 @@ export function AppShell() {
                   <span className="bottom-nav__label">{label}</span>
                 </>
               )}
-            </Link>
+            </GuardedLink>
           )
         })}
       </nav>

@@ -1,17 +1,46 @@
-import { ArrowLeft, Calculator, Check, ImagePlus, Info, LoaderCircle, LockKeyhole, Save, Trash2, Upload, Users } from 'lucide-react'
+import {
+  ArrowLeft,
+  Calculator,
+  Camera,
+  Check,
+  ClipboardPaste,
+  CopyCheck,
+  FileText,
+  ImagePlus,
+  Info,
+  LoaderCircle,
+  LockKeyhole,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { LoadingScreen } from '../components/LoadingScreen'
+import { useNavigate, useParams } from 'react-router-dom'
 import { ErrorState } from '../components/ErrorState'
+import { GuardedLink } from '../components/GuardedLink'
+import { LoadingScreen } from '../components/LoadingScreen'
 import { useAuth } from '../contexts/AuthContext'
+import { useNavigationGuard } from '../contexts/NavigationGuardContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { useToast } from '../contexts/ToastContext'
-import { getExamDetails, saveExam, uploadExamImage } from '../lib/api'
+import {
+  getExamDetails,
+  listExams,
+  listSubjectScores,
+  saveExam,
+  scanExamScores,
+  uploadExamImage,
+} from '../lib/api'
 import { DEFAULT_SUBJECT_FULL_SCORES, SUBJECT_LABELS } from '../lib/constants'
+import { clearExamDraft, type ExamFormDraft, formatDraftAge, loadExamDraft, saveExamDraft } from '../lib/examDraft'
 import { validateImageFile } from '../lib/image'
 import { SUBJECT_CODES, type ExamKind, type RankScope, type SubjectCode } from '../lib/score'
-import type { ExamInput, Visibility } from '../types/domain'
+import { parseExamScoreText } from '../lib/scoreParser'
+import type { ExamInput, ScannedExamScoresResult, Visibility } from '../types/domain'
 
 export interface SubjectField {
   score: string
@@ -306,12 +335,21 @@ export function computeScoredSubjectSummary(
   }
 }
 
+function ConfidenceBadge({ confidence }: { confidence?: number }) {
+  if (confidence === undefined) return null
+  const pct = Math.round(confidence * 100)
+  const level = confidence >= 0.85 ? 'high' : confidence >= 0.6 ? 'mid' : 'low'
+  const label = level === 'high' ? `AI ${pct}%` : level === 'mid' ? `AI ${pct}% 待核` : `AI ${pct}% 存疑`
+  return <em className={`ai-confidence-badge ai-confidence-badge--${level}`}>{label}</em>
+}
+
 export function ExamFormPage() {
   const { examId } = useParams()
   const isEditing = Boolean(examId)
   const { user, profile, profiles, membership, spaceSettings } = useAuth()
   const { studentId: scopedStudentId } = useStudentScope()
   const { showToast } = useToast()
+  const { registerGuard } = useNavigationGuard()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
 
@@ -329,12 +367,31 @@ export function ExamFormPage() {
   const [pendingSubject, setPendingSubject] = useState<SubjectCode>('math')
   const [pendingAnswerSheets, setPendingAnswerSheets] = useState<PendingAnswerSheet[]>([])
   const [uploadStatus, setUploadStatus] = useState('')
+  const [pendingDraft, setPendingDraft] = useState<ExamFormDraft | null>(null)
+  const [activeTool, setActiveTool] = useState<'none' | 'paste' | 'scan'>('none')
+  const [pasteText, setPasteText] = useState('')
+  const [scanResult, setScanResult] = useState<ScannedExamScoresResult | null>(null)
+  const [fieldConfidences, setFieldConfidences] = useState<Record<string, number>>({})
+  const [reusingStructure, setReusingStructure] = useState(false)
+
   const answerSheetInput = useRef<HTMLInputElement>(null)
+  const scanSheetInput = useRef<HTMLInputElement>(null)
   const studentSelectionTouched = useRef(false)
   const formTouchedRef = useRef(false)
   const hydratedExamKeyRef = useRef<string | null>(null)
   const appliedDefaultsRef = useRef(false)
+  const draftCheckedKeyRef = useRef<string | null>(null)
+  const skipGuardRef = useRef(false)
+  const dirtyRef = useRef(false)
+
   const detailQuery = useQuery({ queryKey: ['exam', examId], queryFn: () => getExamDetails(examId!), enabled: isEditing })
+  const recentExamsQuery = useQuery({
+    queryKey: ['exams', form.studentId || 'pending', 'active'],
+    queryFn: () => listExams({ studentId: form.studentId }),
+    enabled: !isEditing && Boolean(form.studentId),
+    staleTime: 60 * 1000,
+  })
+  const latestExam = recentExamsQuery.data?.[0]
 
   useEffect(() => {
     const defaultStudentId = scopedStudentId || profile?.id
@@ -348,6 +405,28 @@ export function ExamFormPage() {
     appliedDefaultsRef.current = true
     setForm((current) => initialForm(current.studentId, defaults))
   }, [defaults, isEditing])
+
+  useEffect(() => {
+    if (!user?.id) return
+    const checkKey = `${user.id}:${examId ?? 'new'}`
+    if (draftCheckedKeyRef.current === checkKey) return
+    draftCheckedKeyRef.current = checkKey
+    const draft = loadExamDraft(user.id, examId)
+    if (draft) setPendingDraft(draft)
+  }, [examId, user?.id])
+
+  useEffect(() => {
+    if (!user?.id || skipGuardRef.current) return
+    if (!formTouchedRef.current && pendingAnswerSheets.length === 0) return
+    const timer = window.setTimeout(() => {
+      saveExamDraft(user.id, examId, {
+        examVersion: detailQuery.data?.version ?? null,
+        autoTotal,
+        form,
+      })
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [autoTotal, detailQuery.data?.version, examId, form, pendingAnswerSheets.length, user?.id])
 
   useEffect(() => {
     const exam = detailQuery.data
@@ -406,12 +485,22 @@ export function ExamFormPage() {
     [defaults],
   )
 
+  function clearConfidenceKey(...keys: string[]) {
+    setFieldConfidences((prev) => {
+      if (!keys.some((k) => k in prev)) return prev
+      const next = { ...prev }
+      for (const k of keys) delete next[k]
+      return next
+    })
+  }
+
   function updateForm(updater: (current: FormState) => FormState) {
     formTouchedRef.current = true
     setForm(updater)
   }
 
   function applySubjectSum() {
+    clearConfidenceKey('totalScore')
     updateForm((current) => ({
       ...current,
       totalScore: subjectSummaryComplete ? String(subjectSum) : '',
@@ -421,6 +510,7 @@ export function ExamFormPage() {
   }
 
   function updateSubject(subject: SubjectCode, field: keyof SubjectField, value: string) {
+    if (field === 'score') clearConfidenceKey(`subject:${subject}`, 'totalScore')
     updateForm((current) => {
       const subjects = { ...current.subjects, [subject]: { ...current.subjects[subject], [field]: value } }
       if (!autoTotal || (field !== 'score' && field !== 'fullScore')) return { ...current, subjects }
@@ -464,19 +554,230 @@ export function ExamFormPage() {
     setAutoTotal(true)
   }
 
-  function queueAnswerSheets(files: FileList | null) {
+  function queueAnswerSheets(files: FileList | File[] | null, preferredSubject?: SubjectCode) {
     if (!files?.length) return
     const valid: PendingAnswerSheet[] = []
     for (const file of [...files]) {
       try {
         validateImageFile(file)
-        valid.push({ id: crypto.randomUUID(), subject: form.kind === 'single_subject' ? form.primarySubject : pendingSubject, file })
+        const alreadyQueued = pendingAnswerSheets.some(
+          (item) => item.file.name === file.name && item.file.size === file.size,
+        )
+        if (alreadyQueued) continue
+        valid.push({
+          id: crypto.randomUUID(),
+          subject: form.kind === 'single_subject' ? form.primarySubject : (preferredSubject ?? pendingSubject),
+          file,
+        })
       } catch (error) {
         showToast(error instanceof Error ? error.message : `${file.name} 不是可用图片`, 'error')
       }
     }
     if (valid.length) setPendingAnswerSheets((current) => [...current, ...valid])
     if (answerSheetInput.current) answerSheetInput.current.value = ''
+  }
+
+  const parsedPaste = useMemo(() => parseExamScoreText(pasteText), [pasteText])
+
+  const scanMutation = useMutation({
+    mutationFn: async (files: File[]) => {
+      for (const file of files) validateImageFile(file)
+      const result = await scanExamScores(files)
+      return { result, files }
+    },
+    onSuccess: ({ result, files }) => {
+      setScanResult(result)
+      setActiveTool('scan')
+      const inferredSubject = result.kind === 'single_subject' && result.primary_subject
+        ? result.primary_subject
+        : result.subjects.length === 1
+          ? result.subjects[0].subject
+          : undefined
+      queueAnswerSheets(files, inferredSubject)
+      showToast('试卷分数已识别，请核对预览后填入表单', 'success')
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : '拍卷识分失败，请稍后重试', 'error')
+    },
+  })
+
+  function handleRestoreDraft() {
+    if (!pendingDraft) return
+    formTouchedRef.current = true
+    studentSelectionTouched.current = true
+    setForm(pendingDraft.form)
+    setAutoTotal(pendingDraft.autoTotal)
+    setPendingDraft(null)
+    showToast('已恢复未保存草稿（本地待上传图片需重新选择）', 'success')
+  }
+
+  function handleDiscardDraft() {
+    if (user?.id) clearExamDraft(user.id, examId)
+    setPendingDraft(null)
+  }
+
+  async function handleReuseLastStructure() {
+    if (!latestExam || reusingStructure) return
+    setReusingStructure(true)
+    try {
+      const scores = await queryClient.fetchQuery({
+        queryKey: ['subject-scores', latestExam.id],
+        queryFn: () => listSubjectScores([latestExam.id]),
+        staleTime: 60 * 1000,
+      })
+      const baseParticipant = latestExam.participant_count !== null
+        ? String(latestExam.participant_count)
+        : resolveParticipantDefault(defaults)
+      const nextSubjects = emptySubjects(defaults)
+      for (const subject of SUBJECT_CODES) {
+        const matched = scores.find((s) => s.subject === subject)
+        if (matched?.full_score !== null && matched?.full_score !== undefined) {
+          nextSubjects[subject].fullScore = String(matched.full_score)
+        }
+        nextSubjects[subject].participantCount = matched?.participant_count !== null && matched?.participant_count !== undefined
+          ? String(matched.participant_count)
+          : baseParticipant
+      }
+      updateForm((current) => ({
+        ...current,
+        kind: latestExam.kind,
+        primarySubject: latestExam.primary_subject ?? current.primarySubject,
+        academicYear: latestExam.academic_year ?? '',
+        term: latestExam.term ?? '',
+        category: latestExam.category ?? '',
+        rankScope: latestExam.rank_scope ?? (latestExam.kind === 'single_subject' ? 'subject' : 'overall'),
+        participantCount: baseParticipant,
+        totalFullScore: latestExam.total_full_score !== null ? String(latestExam.total_full_score) : current.totalFullScore,
+        visibility: latestExam.visibility === 'private' && current.studentId === user?.id ? 'private' : 'shared',
+        subjects: nextSubjects,
+      }))
+      setAutoTotal(true)
+      showToast(`已复用《${latestExam.title}》的考试结构与满分设置`, 'success')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '读取上次考试结构失败', 'error')
+    } finally {
+      setReusingStructure(false)
+    }
+  }
+
+  function applyParsedTextToForm() {
+    if (parsedPaste.matchedCount === 0 && !parsedPaste.title && !parsedPaste.examDate) {
+      showToast('未从文本中识别到可填入的成绩信息', 'error')
+      return
+    }
+    const nextSubjects = { ...form.subjects }
+    let hasAnySubjectScore = false
+    for (const code of SUBJECT_CODES) {
+      const match = parsedPaste.subjects[code]
+      if (!match) continue
+      hasAnySubjectScore = true
+      nextSubjects[code] = {
+        ...nextSubjects[code],
+        score: match.score !== undefined ? String(match.score) : nextSubjects[code].score,
+        fullScore: match.fullScore !== undefined ? String(match.fullScore) : nextSubjects[code].fullScore,
+        rank: match.rank !== undefined ? String(match.rank) : nextSubjects[code].rank,
+        participantCount: match.participantCount !== undefined
+          ? String(match.participantCount)
+          : parsedPaste.participantCount !== undefined
+            ? String(parsedPaste.participantCount)
+            : nextSubjects[code].participantCount,
+      }
+    }
+    const summary = computeScoredSubjectSummary(nextSubjects)
+    const shouldKeepAutoTotal = parsedPaste.totalScore === undefined && hasAnySubjectScore && summary.subjectSummaryComplete
+    setAutoTotal(shouldKeepAutoTotal)
+    updateForm((current) => ({
+      ...current,
+      title: parsedPaste.title ?? current.title,
+      examDate: parsedPaste.examDate ?? current.examDate,
+      kind: hasAnySubjectScore ? 'comprehensive' : current.kind,
+      totalScore: parsedPaste.totalScore !== undefined
+        ? String(parsedPaste.totalScore)
+        : shouldKeepAutoTotal
+          ? String(summary.subjectSum)
+          : current.totalScore,
+      totalFullScore: parsedPaste.totalFullScore !== undefined
+        ? String(parsedPaste.totalFullScore)
+        : shouldKeepAutoTotal && summary.scoredSubjectCount > 0
+          ? String(summary.subjectFullSum)
+          : current.totalFullScore,
+      rankValue: parsedPaste.rankValue !== undefined ? String(parsedPaste.rankValue) : current.rankValue,
+      participantCount: parsedPaste.participantCount !== undefined ? String(parsedPaste.participantCount) : current.participantCount,
+      subjects: nextSubjects,
+    }))
+    setFieldConfidences({})
+    setActiveTool('none')
+    showToast('已将解析成绩填入表单，请核对后保存', 'success')
+  }
+
+  function applyScanResultToForm() {
+    if (!scanResult) return
+    const nextConf: Record<string, number> = {}
+    if (scanResult.title) nextConf.title = scanResult.field_confidences.title
+    if (scanResult.exam_date) nextConf.examDate = scanResult.field_confidences.exam_date
+    if (scanResult.total_score !== null) nextConf.totalScore = scanResult.field_confidences.total_score
+    if (scanResult.rank_value !== null) nextConf.rankValue = scanResult.field_confidences.rank_value
+
+    const nextSubjects = { ...form.subjects }
+    const detectedSingleSubject =
+      scanResult.kind === 'single_subject'
+        ? (scanResult.primary_subject ?? scanResult.subjects[0]?.subject)
+        : null
+    const nextKind: ExamKind =
+      scanResult.kind === 'single_subject' && detectedSingleSubject
+        ? 'single_subject'
+        : scanResult.subjects.length > 1
+          ? 'comprehensive'
+          : form.kind
+
+    for (const item of scanResult.subjects) {
+      if (item.score !== null) nextConf[`subject:${item.subject}`] = item.confidence
+      nextSubjects[item.subject] = {
+        ...nextSubjects[item.subject],
+        score: item.score !== null ? String(item.score) : nextSubjects[item.subject].score,
+        fullScore: item.full_score !== null ? String(item.full_score) : nextSubjects[item.subject].fullScore,
+        rank: item.rank_value !== null ? String(item.rank_value) : nextSubjects[item.subject].rank,
+        participantCount: item.participant_count !== null
+          ? String(item.participant_count)
+          : scanResult.participant_count !== null
+            ? String(scanResult.participant_count)
+            : nextSubjects[item.subject].participantCount,
+      }
+    }
+
+    const summary = computeScoredSubjectSummary(nextSubjects)
+    const singleMatched = detectedSingleSubject
+      ? scanResult.subjects.find((s) => s.subject === detectedSingleSubject)
+      : undefined
+    const resolvedTotalScore = scanResult.total_score ?? (nextKind === 'single_subject' ? singleMatched?.score ?? null : null)
+    const resolvedTotalFull = scanResult.total_full_score ?? (nextKind === 'single_subject' ? singleMatched?.full_score ?? null : null)
+    const useComputedSum = resolvedTotalScore === null && nextKind === 'comprehensive' && summary.subjectSummaryComplete
+
+    setAutoTotal(useComputedSum)
+    setFieldConfidences(nextConf)
+    updateForm((current) => ({
+      ...current,
+      title: scanResult.title ?? current.title,
+      examDate: scanResult.exam_date ?? current.examDate,
+      kind: nextKind,
+      primarySubject: detectedSingleSubject ?? current.primarySubject,
+      rankScope: nextKind === 'single_subject' ? 'subject' : current.rankScope,
+      totalScore: resolvedTotalScore !== null
+        ? String(resolvedTotalScore)
+        : useComputedSum
+          ? String(summary.subjectSum)
+          : current.totalScore,
+      totalFullScore: resolvedTotalFull !== null
+        ? String(resolvedTotalFull)
+        : useComputedSum && summary.scoredSubjectCount > 0
+          ? String(summary.subjectFullSum)
+          : current.totalFullScore,
+      rankValue: scanResult.rank_value !== null ? String(scanResult.rank_value) : current.rankValue,
+      participantCount: scanResult.participant_count !== null ? String(scanResult.participant_count) : current.participantCount,
+      subjects: nextSubjects,
+    }))
+    setActiveTool('none')
+    showToast('已按 AI 识别结果预填表单（待上传答题卡已同步排队）', 'success')
   }
 
   const saveMutation = useMutation({
@@ -532,6 +833,8 @@ export function ExamFormPage() {
       return { saved, uploadedCount, uploadError }
     },
     onSuccess: async ({ saved, uploadedCount, uploadError }) => {
+      skipGuardRef.current = true
+      if (user?.id) clearExamDraft(user.id, examId)
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['exams'] }),
         queryClient.invalidateQueries({ queryKey: ['exam', saved.id] }),
@@ -548,6 +851,31 @@ export function ExamFormPage() {
     onError: (error) => { setUploadStatus(''); showToast(error.message, 'error') },
   })
 
+  dirtyRef.current = (formTouchedRef.current || pendingAnswerSheets.length > 0) && !saveMutation.isPending && !skipGuardRef.current
+
+  useEffect(() => {
+    const unregister = registerGuard('exam-form', () =>
+      dirtyRef.current
+        ? {
+            title: '放弃未保存的考试内容？',
+            description: '表单修改已自动暂存在本地草稿中，但尚未上传的本地图片不会随草稿保留。确认离开此页吗？',
+            confirmLabel: '确认离开',
+            cancelLabel: '继续编辑',
+          }
+        : false,
+    )
+    function handleBeforeUnload(event: BeforeUnloadEvent) {
+      if (!dirtyRef.current) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      unregister()
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [registerGuard])
+
   if (detailQuery.isLoading) return <LoadingScreen label="正在准备考试记录…" />
   if (detailQuery.error) return <div className="page"><ErrorState error={detailQuery.error} onRetry={() => void detailQuery.refetch()} /></div>
 
@@ -563,13 +891,160 @@ export function ExamFormPage() {
   return (
     <form className="page form-page" onSubmit={(event) => { event.preventDefault(); saveMutation.mutate() }} noValidate>
       <header className="form-page__header">
-        <Link to={examId ? `/exams/${examId}` : '/exams'} className="icon-button" aria-label="返回"><ArrowLeft /></Link>
+        <GuardedLink to={examId ? `/exams/${examId}` : '/exams'} className="icon-button" aria-label="返回"><ArrowLeft /></GuardedLink>
         <div><p className="eyebrow">{isEditing ? '共同编辑' : '新的记录'}</p><h1>{isEditing ? '编辑考试' : '添加一场考试'}</h1></div>
         <button className="button button--primary form-page__save-btn" type="submit" disabled={saveMutation.isPending}>
           {saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
           <span>{uploadStatus || (saveMutation.isPending ? '保存中…' : '保存')}</span>
         </button>
       </header>
+
+      {pendingDraft ? (
+        <div className="form-draft-banner" role="region" aria-label="未保存草稿提示">
+          <FileText size={18} aria-hidden="true" />
+          <div className="form-draft-banner__copy">
+            <strong>发现 {formatDraftAge(pendingDraft.savedAt)} 未保存草稿</strong>
+            <p>
+              草稿可恢复文字与分科数值（不包含未上传图片）。
+              {isEditing && detailQuery.data && pendingDraft.examVersion && pendingDraft.examVersion !== detailQuery.data.version
+                ? '注意：服务端记录自上次草稿后已有更新版本。'
+                : ''}
+            </p>
+          </div>
+          <div className="form-draft-banner__actions">
+            <button type="button" className="button button--secondary" onClick={handleRestoreDraft}>恢复草稿</button>
+            <button type="button" className="button button--ghost" onClick={handleDiscardDraft}>丢弃</button>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="form-quick-bar" aria-label="极速录分工具栏">
+        <div className="form-quick-bar__buttons">
+          <button
+            type="button"
+            className="button button--secondary"
+            disabled={scanMutation.isPending}
+            onClick={() => scanSheetInput.current?.click()}
+          >
+            {scanMutation.isPending ? <LoaderCircle className="spin" size={16} /> : <Camera size={16} />}
+            {scanMutation.isPending ? '正在拍卷识分…' : '拍卷即建档 (AI 识分)'}
+          </button>
+          <input
+            ref={scanSheetInput}
+            hidden
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif"
+            multiple
+            onChange={(event) => {
+              const picked = event.target.files ? [...event.target.files].slice(0, 2) : []
+              event.target.value = ''
+              if (picked.length) scanMutation.mutate(picked)
+            }}
+          />
+          <button
+            type="button"
+            className={`button ${activeTool === 'paste' ? 'button--primary' : 'button--secondary'}`}
+            onClick={() => setActiveTool((cur) => cur === 'paste' ? 'none' : 'paste')}
+          >
+            <ClipboardPaste size={16} />
+            粘贴成绩文本拆入
+          </button>
+          {!isEditing && latestExam ? (
+            <button
+              type="button"
+              className="button button--ghost"
+              disabled={reusingStructure}
+              onClick={() => void handleReuseLastStructure()}
+            >
+              {reusingStructure ? <LoaderCircle className="spin" size={16} /> : <CopyCheck size={16} />}
+              复用上次结构（{latestExam.title}）
+            </button>
+          ) : null}
+        </div>
+
+        {activeTool === 'paste' ? (
+          <div className="form-quick-drawer">
+            <div className="form-quick-drawer__head">
+              <div>
+                <strong>粘贴微信 / 教务成绩文本</strong>
+                <p>支持“语文 126/150 数学 138…”、多行列表或教务系统带表头的 Tab/空格复制文本。</p>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setActiveTool('none')} aria-label="关闭文本解析"><X size={16} /></button>
+            </div>
+            <textarea
+              className="form-quick-drawer__textarea"
+              rows={4}
+              value={pasteText}
+              onChange={(event) => setPasteText(event.target.value)}
+              placeholder={'例如：\n高二下期中联考 2026-04-12\n语文 126/150 数学 139 英语 132 物理 88 化学 91 生物 85\n总分 661/750 级排 24/1400'}
+            />
+            {pasteText.trim() ? (
+              <div className="form-quick-preview">
+                <div className="form-quick-preview__chips">
+                  {parsedPaste.title ? <span className="ai-chip">名称：{parsedPaste.title}</span> : null}
+                  {parsedPaste.examDate ? <span className="ai-chip">日期：{parsedPaste.examDate}</span> : null}
+                  {parsedPaste.totalScore !== undefined ? <span className="ai-chip ai-chip--score">总分：{parsedPaste.totalScore}{parsedPaste.totalFullScore ? `/${parsedPaste.totalFullScore}` : ''}</span> : null}
+                  {parsedPaste.rankValue !== undefined ? <span className="ai-chip ai-chip--score">排名：第 {parsedPaste.rankValue} 名{parsedPaste.participantCount ? ` / ${parsedPaste.participantCount}人` : ''}</span> : null}
+                  {SUBJECT_CODES.map((code) => {
+                    const m = parsedPaste.subjects[code]
+                    if (!m) return null
+                    return (
+                      <span className="ai-chip" key={`parse-${code}`}>
+                        {SUBJECT_LABELS[code]} {m.score ?? '—'}{m.fullScore ? `/${m.fullScore}` : ''}{m.rank ? ` (#${m.rank})` : ''}
+                      </span>
+                    )
+                  })}
+                </div>
+                {parsedPaste.warnings.length ? (
+                  <ul className="form-quick-warnings">
+                    {parsedPaste.warnings.map((w, idx) => <li key={idx}>{w}</li>)}
+                  </ul>
+                ) : null}
+                <div className="form-quick-drawer__actions">
+                  <button type="button" className="button button--primary" onClick={applyParsedTextToForm}>
+                    <Check size={16} />
+                    确认填入表单
+                  </button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {activeTool === 'scan' && scanResult ? (
+          <div className="form-quick-drawer">
+            <div className="form-quick-drawer__head">
+              <div>
+                <strong><Sparkles size={15} aria-hidden="true" /> AI 识分预览 <ConfidenceBadge confidence={scanResult.overall_confidence} /></strong>
+                <p>请确认无误后预填；已选图片已同步加入下方「待上传答题卡」。</p>
+              </div>
+              <button type="button" className="icon-button" onClick={() => setActiveTool('none')} aria-label="收起识分预览"><X size={16} /></button>
+            </div>
+            <div className="form-quick-preview__chips">
+              {scanResult.title ? <span className="ai-chip">名称：{scanResult.title} <ConfidenceBadge confidence={scanResult.field_confidences.title} /></span> : null}
+              {scanResult.exam_date ? <span className="ai-chip">日期：{scanResult.exam_date} <ConfidenceBadge confidence={scanResult.field_confidences.exam_date} /></span> : null}
+              {scanResult.total_score !== null ? <span className="ai-chip ai-chip--score">总分：{scanResult.total_score}{scanResult.total_full_score ? `/${scanResult.total_full_score}` : ''} <ConfidenceBadge confidence={scanResult.field_confidences.total_score} /></span> : null}
+              {scanResult.rank_value !== null ? <span className="ai-chip">级排：第 {scanResult.rank_value} 名 <ConfidenceBadge confidence={scanResult.field_confidences.rank_value} /></span> : null}
+              {scanResult.subjects.map((item) => (
+                <span className="ai-chip" key={`scan-sub-${item.subject}`}>
+                  {SUBJECT_LABELS[item.subject]} {item.score ?? '—'}{item.full_score ? `/${item.full_score}` : ''} <ConfidenceBadge confidence={item.confidence} />
+                </span>
+              ))}
+            </div>
+            {scanResult.uncertainties.length ? (
+              <ul className="form-quick-warnings">
+                {scanResult.uncertainties.map((u, idx) => <li key={idx}>{u}</li>)}
+              </ul>
+            ) : null}
+            <div className="form-quick-drawer__actions">
+              <button type="button" className="button button--primary" onClick={applyScanResultToForm}>
+                <Check size={16} />
+                应用识别结果到表单
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </div>
 
       <div className="form-workspace">
         <nav className="form-section-nav" aria-label="考试表单章节">
@@ -590,9 +1065,9 @@ export function ExamFormPage() {
         <section id="exam-section-basics" className="panel form-section" aria-labelledby="exam-section-basics-title">
           <div className="form-section__heading"><span>1</span><div><h2 id="exam-section-basics-title">这是一场什么考试？</h2><p>先写下基本信息，成绩可以之后再补。</p></div></div>
           <div className="form-grid">
-            <label className="field field--span-2"><span>考试名称 *</span><input required aria-required="true" value={form.title} onChange={(event) => updateForm((current) => ({ ...current, title: event.target.value }))} placeholder="例如：高二上学期期中考试" maxLength={120} /></label>
+            <label className="field field--span-2"><span>考试名称 * <ConfidenceBadge confidence={fieldConfidences.title} /></span><input required aria-required="true" value={form.title} onChange={(event) => { clearConfidenceKey('title'); updateForm((current) => ({ ...current, title: event.target.value })) }} placeholder="例如：高二上学期期中考试" maxLength={120} /></label>
             <label className="field"><span>成绩属于 *</span><select value={form.studentId} disabled={isEditing} onChange={(event) => { studentSelectionTouched.current = true; updateForm((current) => ({ ...current, studentId: event.target.value })) }}>{profiles.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>{isEditing ? <small>创建后不能更改成绩所属人。</small> : null}</label>
-            <label className="field"><span>考试日期 *</span><input required aria-required="true" type="date" value={form.examDate} onChange={(event) => updateForm((current) => ({ ...current, examDate: event.target.value }))} /></label>
+            <label className="field"><span>考试日期 * <ConfidenceBadge confidence={fieldConfidences.examDate} /></span><input required aria-required="true" type="date" value={form.examDate} onChange={(event) => { clearConfidenceKey('examDate'); updateForm((current) => ({ ...current, examDate: event.target.value })) }} /></label>
             <label className="field"><span>考试类型</span><select value={form.kind} onChange={(event) => changeExamKind(event.target.value as ExamKind)}><option value="comprehensive">综合考试</option><option value="single_subject">单科测验</option></select></label>
             {form.kind === 'single_subject' ? <label className="field"><span>测验科目</span><select value={form.primarySubject} onChange={(event) => changePrimarySubject(event.target.value as SubjectCode)}>{SUBJECT_CODES.map((subject) => <option key={subject} value={subject}>{SUBJECT_LABELS[subject]}</option>)}</select></label> : null}
             <label className="field"><span>学年（可选）</span><input value={form.academicYear} onChange={(event) => updateForm((current) => ({ ...current, academicYear: event.target.value }))} placeholder="2026-2027" maxLength={30} /></label>
@@ -604,9 +1079,9 @@ export function ExamFormPage() {
         <section id="exam-section-results" className="panel form-section" aria-labelledby="exam-section-results-title">
           <div className="form-section__heading"><span>2</span><div><h2 id="exam-section-results-title">{form.kind === 'single_subject' ? `${SUBJECT_LABELS[form.primarySubject]}成绩与排名` : '总成绩与排名'}</h2><p>不知道的项目可以留空，不会按 0 处理。</p></div></div>
           <div className="form-grid">
-            <label className="field"><span>{form.kind === 'single_subject' ? '得分' : '总得分'}</span><input inputMode="decimal" value={form.totalScore} onChange={(event) => { setAutoTotal(false); updateForm((current) => ({ ...current, totalScore: event.target.value })) }} placeholder="例如 612" /></label>
+            <label className="field"><span>{form.kind === 'single_subject' ? '得分' : '总得分'} <ConfidenceBadge confidence={fieldConfidences.totalScore} /></span><input inputMode="decimal" value={form.totalScore} onChange={(event) => { clearConfidenceKey('totalScore'); setAutoTotal(false); updateForm((current) => ({ ...current, totalScore: event.target.value })) }} placeholder="例如 612" /></label>
             <label className="field"><span>{form.kind === 'single_subject' ? '满分' : '总满分'}</span><input inputMode="decimal" value={form.totalFullScore} onChange={(event) => { setAutoTotal(false); updateForm((current) => ({ ...current, totalFullScore: event.target.value })) }} placeholder="例如 750" /></label>
-            <label className="field"><span>年级排名</span><input inputMode="numeric" value={form.rankValue} onChange={(event) => updateForm((current) => ({ ...current, rankValue: event.target.value }))} placeholder="例如 38" /></label>
+            <label className="field"><span>年级排名 <ConfidenceBadge confidence={fieldConfidences.rankValue} /></span><input inputMode="numeric" value={form.rankValue} onChange={(event) => { clearConfidenceKey('rankValue'); updateForm((current) => ({ ...current, rankValue: event.target.value })) }} placeholder="例如 38" /></label>
             <label className="field"><span>参考人数</span><input inputMode="numeric" value={form.participantCount} onChange={(event) => updateForm((current) => ({ ...current, participantCount: event.target.value }))} placeholder="例如 860" /></label>
             <label className="field"><span>排名范围</span><select value={form.kind === 'single_subject' ? 'subject' : form.rankScope} disabled={form.kind === 'single_subject'} onChange={(event) => updateForm((current) => ({ ...current, rankScope: event.target.value as RankScope }))}><option value="overall">综合年级排名</option><option value="subject">单科年级排名</option></select></label>
           </div>
@@ -625,7 +1100,10 @@ export function ExamFormPage() {
               </div>
               {SUBJECT_CODES.map((subject) => (
                 <div className="subject-table__row" role="row" key={subject}>
-                  <strong role="rowheader">{SUBJECT_LABELS[subject]}</strong>
+                  <strong role="rowheader">
+                    {SUBJECT_LABELS[subject]}
+                    <ConfidenceBadge confidence={fieldConfidences[`subject:${subject}`]} />
+                  </strong>
                   <label className="subject-table__cell" role="cell"><span>得分</span><input aria-label={`${SUBJECT_LABELS[subject]}得分`} inputMode="decimal" value={form.subjects[subject].score} onChange={(event) => updateSubject(subject, 'score', event.target.value)} placeholder="—" /></label>
                   <label className="subject-table__cell" role="cell"><span>满分</span><input aria-label={`${SUBJECT_LABELS[subject]}满分`} inputMode="decimal" value={form.subjects[subject].fullScore} onChange={(event) => updateSubject(subject, 'fullScore', event.target.value)} placeholder="—" /></label>
                   <label className="subject-table__cell" role="cell"><span>单科排名</span><input aria-label={`${SUBJECT_LABELS[subject]}排名`} inputMode="numeric" value={form.subjects[subject].rank} onChange={(event) => updateSubject(subject, 'rank', event.target.value)} placeholder="—" /></label>
@@ -691,7 +1169,7 @@ export function ExamFormPage() {
         </aside>
       </div>
       <div className="form-actions">
-        <Link className="button button--ghost" to={examId ? `/exams/${examId}` : '/exams'}>取消</Link>
+        <GuardedLink className="button button--ghost" to={examId ? `/exams/${examId}` : '/exams'}>取消</GuardedLink>
         <button className="button button--primary" type="submit" disabled={saveMutation.isPending}>
           {saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
           {uploadStatus || (saveMutation.isPending ? '保存中…' : '保存考试')}

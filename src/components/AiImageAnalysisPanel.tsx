@@ -1,9 +1,30 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Bot, CheckCircle2, CircleAlert, Clock3, LoaderCircle, LockKeyhole, RefreshCcw, Sparkles } from 'lucide-react'
+import {
+  AlertCircle,
+  BookOpen,
+  Bot,
+  Check,
+  CheckCircle2,
+  CircleAlert,
+  Clock3,
+  LoaderCircle,
+  LockKeyhole,
+  MessageSquareQuote,
+  PanelRightOpen,
+  RefreshCcw,
+  Sparkles,
+} from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useToast } from '../contexts/ToastContext'
-import { aiAnalysisErrorMessage, analyzeExamImages, listAiAttachmentInsights } from '../lib/api'
 import {
+  aiAnalysisErrorMessage,
+  analyzeExamImages,
+  listAiAttachmentInsights,
+  listExamMistakeResolutions,
+  setMistakeResolution,
+} from '../lib/api'
+import {
+  AI_DOCUMENT_TYPE_LABELS,
   AI_IMAGE_ANALYSIS_BATCH_SIZE,
   AI_IMAGE_ANALYSIS_MODEL,
   AI_IMAGE_ANALYSIS_PROMPT_VERSION,
@@ -11,6 +32,7 @@ import {
   SUBJECT_LABELS,
 } from '../lib/constants'
 import { formatDateTime } from '../lib/format'
+import { computeMistakeFingerprint, formatMistakeQuote } from '../lib/mistakeAtlas'
 import type { AiAttachmentInsight, AiImageAnalysisResult, Attachment } from '../types/domain'
 
 type AnalysisState = 'cached' | 'pending' | 'changed' | 'outdated' | 'analyzing' | 'failed'
@@ -113,10 +135,20 @@ function confidenceLabel(value: number): string {
   return `置信度 ${Math.round(Math.min(1, Math.max(0, normalized)) * 100)}%`
 }
 
-export function AiImageAnalysisPanel({ examId, attachments, canAnalyze }: {
+export function AiImageAnalysisPanel({
+  examId,
+  attachments,
+  canAnalyze,
+  currentUserId,
+  onOpenWorkbench,
+  onQuoteToNote,
+}: {
   examId: string
   attachments: Attachment[]
   canAnalyze: boolean
+  currentUserId?: string
+  onOpenWorkbench?: (attachmentId: string) => void
+  onQuoteToNote?: (snippet: string) => void
 }) {
   const queryClient = useQueryClient()
   const { showToast } = useToast()
@@ -126,6 +158,40 @@ export function AiImageAnalysisPanel({ examId, attachments, canAnalyze }: {
     queryFn: () => listAiAttachmentInsights(examId),
     enabled: attachments.length > 0,
     staleTime: 60 * 1000,
+  })
+  const resolutionsQuery = useQuery({
+    queryKey: ['ai-mistake-resolutions', examId],
+    queryFn: () => listExamMistakeResolutions(examId),
+    enabled: attachments.length > 0,
+    staleTime: 60 * 1000,
+  })
+  const resolvedSet = useMemo(() => {
+    const set = new Set<string>()
+    for (const item of resolutionsQuery.data ?? []) {
+      set.add(`${item.attachment_id}:${item.mistake_fingerprint}`)
+    }
+    return set
+  }, [resolutionsQuery.data])
+
+  const toggleResolutionMutation = useMutation({
+    mutationFn: (vars: { attachmentId: string; fingerprint: string; resolved: boolean }) =>
+      setMistakeResolution({
+        examId,
+        attachmentId: vars.attachmentId,
+        mistakeFingerprint: vars.fingerprint,
+        resolvedBy: currentUserId ?? 'member',
+        resolved: vars.resolved,
+      }),
+    onSuccess: async (_data, vars) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['ai-mistake-resolutions', examId] }),
+        queryClient.invalidateQueries({ queryKey: ['ai-mistake-atlas'] }),
+      ])
+      showToast(vars.resolved ? '已标记为已攻克' : '已恢复为待攻克', 'success')
+    },
+    onError: (err) => {
+      showToast(err instanceof Error ? err.message : '更新攻克状态失败', 'error')
+    },
   })
 
   const insightMap = useMemo(() => {
@@ -181,7 +247,10 @@ export function AiImageAnalysisPanel({ examId, attachments, canAnalyze }: {
       })
       showToast(message, 'error')
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: ['ai-attachment-insights', examId] }),
+    onSettled: () => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['ai-attachment-insights', examId] }),
+      queryClient.invalidateQueries({ queryKey: ['ai-mistake-atlas'] }),
+    ]),
   })
 
   const activeIds = new Set(analysisMutation.isPending ? analysisMutation.variables?.attachmentIds ?? [] : [])
@@ -266,13 +335,141 @@ export function AiImageAnalysisPanel({ examId, attachments, canAnalyze }: {
 
                 {insight ? (
                   <div className="ai-analysis-card__content">
+                    <div className="ai-analysis-card__meta-chips">
+                      {insight.details?.document_type ? (
+                        <span className="ai-chip ai-chip--type">
+                          <BookOpen size={12} aria-hidden="true" />
+                          {AI_DOCUMENT_TYPE_LABELS[insight.details.document_type] ?? insight.details.document_type}
+                        </span>
+                      ) : null}
+                      {insight.details?.visible_scores?.map((entry, idx) => (
+                        <span className="ai-chip ai-chip--score" key={`${attachment.id}-vscore-${idx}`}>
+                          <strong>{entry.label}</strong>：{entry.value}
+                        </span>
+                      ))}
+                    </div>
+
                     <p className="ai-analysis-card__summary">{insight.summary}</p>
+
+                    {insight.details?.overview && insight.details.overview.trim() !== insight.summary.trim() ? (
+                      <p className="ai-analysis-card__overview">{insight.details.overview}</p>
+                    ) : null}
+
                     {insight.key_findings.length ? (
                       <div className="ai-analysis-card__findings">
                         <strong>关键发现</strong>
                         <ul>{insight.key_findings.map((finding, index) => <li key={`${attachment.id}-finding-${index}`}>{finding}</li>)}</ul>
                       </div>
                     ) : null}
+
+                    {insight.details?.mistakes?.length ? (
+                      <div className="ai-analysis-card__mistakes">
+                        <div className="ai-analysis-card__subhead">
+                          <strong>错题诊断 ({insight.details.mistakes.length})</strong>
+                          <span>
+                            已攻克{' '}
+                            {
+                              insight.details.mistakes.filter((m) =>
+                                resolvedSet.has(`${attachment.id}:${computeMistakeFingerprint(m.location, m.observation)}`),
+                              ).length
+                            }{' '}
+                            / {insight.details.mistakes.length}
+                          </span>
+                        </div>
+                        <ul className="ai-mistake-list">
+                          {insight.details.mistakes.map((mistake, index) => {
+                            const fp = computeMistakeFingerprint(mistake.location, mistake.observation)
+                            const resolved = resolvedSet.has(`${attachment.id}:${fp}`)
+                            const subjectLabel = attachment.subject ? SUBJECT_LABELS[attachment.subject] : undefined
+                            return (
+                              <li key={`${attachment.id}-mistake-${fp}-${index}`} className={`ai-mistake-item${resolved ? ' ai-mistake-item--resolved' : ''}`}>
+                                <div className="ai-mistake-item__top">
+                                  <span className="ai-mistake-item__loc">{mistake.location}</span>
+                                  <div className="ai-mistake-item__actions">
+                                    {canAnalyze ? (
+                                      <button
+                                        type="button"
+                                        className={`mistake-resolve-btn${resolved ? ' mistake-resolve-btn--done' : ''}`}
+                                        aria-pressed={resolved}
+                                        disabled={toggleResolutionMutation.isPending}
+                                        onClick={() =>
+                                          toggleResolutionMutation.mutate({
+                                            attachmentId: attachment.id,
+                                            fingerprint: fp,
+                                            resolved: !resolved,
+                                          })
+                                        }
+                                      >
+                                        <Check size={13} aria-hidden="true" />
+                                        {resolved ? '已攻克' : '标记攻克'}
+                                      </button>
+                                    ) : (
+                                      <span className={`mistake-resolve-badge${resolved ? ' mistake-resolve-badge--done' : ''}`}>
+                                        {resolved ? '已攻克' : '待攻克'}
+                                      </span>
+                                    )}
+                                    {canAnalyze && onQuoteToNote ? (
+                                      <button
+                                        type="button"
+                                        className="mistake-quote-btn"
+                                        onClick={() =>
+                                          onQuoteToNote(
+                                            formatMistakeQuote({
+                                              subjectLabel,
+                                              attachmentName: attachment.original_name,
+                                              location: mistake.location,
+                                              observation: mistake.observation,
+                                              likelyCause: mistake.likely_cause,
+                                              suggestion: mistake.suggestion,
+                                            }),
+                                          )
+                                        }
+                                      >
+                                        <MessageSquareQuote size={13} aria-hidden="true" />
+                                        引用入心得
+                                      </button>
+                                    ) : null}
+                                  </div>
+                                </div>
+                                <p className="ai-mistake-item__obs">{mistake.observation}</p>
+                                <div className="ai-mistake-item__meta">
+                                  {mistake.likely_cause ? <span><b>可能原因：</b>{mistake.likely_cause}</span> : null}
+                                  {mistake.suggestion ? <span><b>改进建议：</b>{mistake.suggestion}</span> : null}
+                                </div>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      </div>
+                    ) : null}
+
+                    {insight.details?.annotations?.length || insight.details?.study_signals?.length || insight.details?.uncertainties?.length ? (
+                      <div className="ai-analysis-card__extras">
+                        {insight.details.annotations?.length ? (
+                          <div className="ai-extra-block">
+                            <strong>卷面批注</strong>
+                            <ul>{insight.details.annotations.map((note, idx) => <li key={`${attachment.id}-ann-${idx}`}>{note}</li>)}</ul>
+                          </div>
+                        ) : null}
+                        {insight.details.study_signals?.length ? (
+                          <div className="ai-extra-block">
+                            <strong>学习信号</strong>
+                            <div className="ai-chip-row">
+                              {insight.details.study_signals.map((sig, idx) => (
+                                <span className="ai-chip ai-chip--signal" key={`${attachment.id}-sig-${idx}`}>{sig}</span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                        {insight.details.uncertainties?.length ? (
+                          <div className="ai-extra-block ai-extra-block--uncertain">
+                            <strong><AlertCircle size={14} aria-hidden="true" />待核对项（画面不够清晰）</strong>
+                            <ul>{insight.details.uncertainties.map((item, idx) => <li key={`${attachment.id}-unc-${idx}`}>{item}</li>)}</ul>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
                     <footer>
                       <span>{confidenceLabel(insight.confidence)}</span>
                       <span>{insight.model}</span>
@@ -281,17 +478,29 @@ export function AiImageAnalysisPanel({ examId, attachments, canAnalyze }: {
                   </div>
                 ) : null}
 
-                {canAnalyze ? (
+                {canAnalyze || onOpenWorkbench ? (
                   <div className="ai-analysis-card__actions">
-                    <button
-                      className="button button--ghost"
-                      type="button"
-                      onClick={() => analysisMutation.mutate({ attachmentIds: [attachment.id], force: Boolean(insight) })}
-                      disabled={analysisMutation.isPending}
-                    >
-                      {active ? <LoaderCircle className="spin" size={15} /> : itemError ? <RefreshCcw size={15} /> : <Sparkles size={15} />}
-                      {active ? '正在分析' : actionLabel}
-                    </button>
+                    {onOpenWorkbench ? (
+                      <button
+                        className="button button--secondary"
+                        type="button"
+                        onClick={() => onOpenWorkbench(attachment.id)}
+                      >
+                        <PanelRightOpen size={15} aria-hidden="true" />
+                        打开订正台
+                      </button>
+                    ) : null}
+                    {canAnalyze ? (
+                      <button
+                        className="button button--ghost"
+                        type="button"
+                        onClick={() => analysisMutation.mutate({ attachmentIds: [attachment.id], force: Boolean(insight) })}
+                        disabled={analysisMutation.isPending}
+                      >
+                        {active ? <LoaderCircle className="spin" size={15} /> : itemError ? <RefreshCcw size={15} /> : <Sparkles size={15} />}
+                        {active ? '正在分析' : actionLabel}
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
               </article>

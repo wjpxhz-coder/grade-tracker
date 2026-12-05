@@ -1,7 +1,10 @@
 import type { User } from '@supabase/supabase-js'
 import type {
   AiAttachmentInsight,
+  AiGrowthLetter,
   AiImageAnalysisResult,
+  AiMistakeInsightWithContext,
+  AiMistakeResolution,
   Attachment,
   AttachmentCategory,
   AuditEvent,
@@ -9,8 +12,11 @@ import type {
   ExamInput,
   ExamNote,
   ExamWithRelations,
+  GenerateGrowthLetterResult,
+  GrowthLetterPeriodKey,
   LoginProfile,
   Profile,
+  ScannedExamScoresResult,
   SpaceMember,
   SpaceSettings,
   StorageUsage,
@@ -59,6 +65,9 @@ const AI_ANALYSIS_ERROR_MESSAGES: Record<string, string> = {
   summary_save_failed: '摘要保存失败，请稍后重试。',
   invalid_attachment_selection: '所选图片无效或已被删除，请刷新后重试。',
   daily_rate_limited: '今日 AI 分析次数已达上限，请明天再试。',
+  no_exams_in_period: '所选时间范围内还没有可回顾的考试记录。',
+  not_space_member: '当前账号不在双人空间中。',
+  letter_save_failed: '成长来信保存失败，请稍后重试。',
   internal_error: 'AI 分析服务发生内部错误，请稍后重试。',
 }
 
@@ -316,6 +325,173 @@ export async function analyzeExamImages(options: {
     throw new Error(aiAnalysisErrorMessage('invalid_provider_response'))
   }
   return data as AiImageAnalysisResult
+}
+
+export async function listExamMistakeResolutions(examId: string): Promise<AiMistakeResolution[]> {
+  const { data, error } = await supabase
+    .from('ai_mistake_resolutions')
+    .select('id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at')
+    .eq('exam_id', examId)
+  if (error) fail('无法读取错题攻克状态', error)
+  return (data ?? []) as AiMistakeResolution[]
+}
+
+export async function setMistakeResolution(options: {
+  examId: string
+  attachmentId: string
+  mistakeFingerprint: string
+  resolvedBy: string
+  resolved: boolean
+}): Promise<void> {
+  if (options.resolved) {
+    const { error } = await supabase
+      .from('ai_mistake_resolutions')
+      .upsert({
+        exam_id: options.examId,
+        attachment_id: options.attachmentId,
+        mistake_fingerprint: options.mistakeFingerprint,
+        resolved_by: options.resolvedBy,
+      }, { onConflict: 'attachment_id,mistake_fingerprint', ignoreDuplicates: true })
+    if (error) fail('保存错题攻克状态失败', error)
+    return
+  }
+
+  const { error } = await supabase
+    .from('ai_mistake_resolutions')
+    .delete()
+    .eq('attachment_id', options.attachmentId)
+    .eq('mistake_fingerprint', options.mistakeFingerprint)
+  if (error) fail('取消错题攻克状态失败', error)
+}
+
+export async function listMistakeAtlasData(studentId?: string): Promise<{
+  insights: AiMistakeInsightWithContext[]
+  resolutions: AiMistakeResolution[]
+}> {
+  let insightsQuery = supabase
+    .from('ai_attachment_insights')
+    .select(`
+      id, attachment_id, exam_id, sha256, model, prompt_version,
+      title, summary, key_findings, confidence, details, usage, analyzed_by, created_at, updated_at,
+      attachment:attachments!inner (
+        id, category, subject, original_name, page_order, sha256
+      ),
+      exam:exams!inner (
+        id, student_id, title, exam_date, kind, primary_subject, visibility
+      )
+    `)
+    .is('exam.deleted_at', null)
+    .is('attachment.deleted_at', null)
+    .order('updated_at', { ascending: false })
+
+  let resolutionsQuery = supabase
+    .from('ai_mistake_resolutions')
+    .select(`
+      id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at,
+      attachment:attachments!inner ( id ),
+      exam:exams!inner ( id, student_id )
+    `)
+    .is('exam.deleted_at', null)
+    .is('attachment.deleted_at', null)
+
+  if (studentId) {
+    insightsQuery = insightsQuery.eq('exam.student_id', studentId)
+    resolutionsQuery = resolutionsQuery.eq('exam.student_id', studentId)
+  }
+
+  const [insightsRes, resolutionsRes] = await Promise.all([insightsQuery, resolutionsQuery])
+  if (insightsRes.error) fail('无法读取错题基因图谱数据', insightsRes.error)
+  if (resolutionsRes.error) fail('无法读取错题攻克记录', resolutionsRes.error)
+
+  return {
+    insights: (insightsRes.data ?? []) as unknown as AiMistakeInsightWithContext[],
+    resolutions: ((resolutionsRes.data ?? []) as Array<AiMistakeResolution & { attachment?: unknown; exam?: unknown }>).map(
+      ({ id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at }) => ({
+        id,
+        exam_id,
+        attachment_id,
+        mistake_fingerprint,
+        resolved_by,
+        resolved_at,
+      }),
+    ),
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result)
+      else reject(new Error('无法读取图片编码'))
+    }
+    reader.onerror = () => reject(new Error('无法读取图片编码'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+export async function scanExamScores(files: readonly File[]): Promise<ScannedExamScoresResult> {
+  if (files.length === 0) throw new Error('请先选择至少一张成绩单或试卷图片。')
+  const selected = files.slice(0, 2)
+  const payloadImages: Array<{ dataUrl: string; filename: string }> = []
+  for (const file of selected) {
+    const converted = await optimizeImage(file, {
+      maxLongEdge: 1600,
+      maxOutputBytes: 900 * 1024,
+      quality: 0.78,
+      outputType: 'image/webp',
+      heicConverter: isHeicImage(file) ? await heicConverter() : undefined,
+    })
+    const dataUrl = await blobToDataUrl(converted.image)
+    payloadImages.push({ dataUrl, filename: file.name })
+  }
+
+  const { data, error } = await supabase.functions.invoke('scan-exam-scores', {
+    body: { images: payloadImages },
+  })
+  if (error) {
+    const code = await readFunctionErrorCode(error)
+    throw new Error(aiAnalysisErrorMessage(code ?? error.message))
+  }
+  if (!data || typeof data !== 'object' || !Array.isArray((data as ScannedExamScoresResult).subjects)) {
+    throw new Error(aiAnalysisErrorMessage('invalid_provider_response'))
+  }
+  return data as ScannedExamScoresResult
+}
+
+export async function listGrowthLetters(studentId: string): Promise<AiGrowthLetter[]> {
+  const { data, error } = await supabase
+    .from('ai_growth_letters')
+    .select('*')
+    .eq('student_id', studentId)
+    .order('created_at', { ascending: false })
+    .limit(12)
+  if (error) fail('无法读取成长来信档案', error)
+  return (data ?? []) as AiGrowthLetter[]
+}
+
+export async function generateGrowthLetter(options: {
+  studentId: string
+  periodKey: GrowthLetterPeriodKey
+  includePrivate?: boolean
+  force?: boolean
+}): Promise<GenerateGrowthLetterResult> {
+  const { data, error } = await supabase.functions.invoke('generate-growth-letter', {
+    body: {
+      studentId: options.studentId,
+      periodKey: options.periodKey,
+      ...(options.includePrivate === false ? { includePrivate: false } : {}),
+      ...(options.force ? { force: true } : {}),
+    },
+  })
+  if (error) {
+    const code = await readFunctionErrorCode(error)
+    throw new Error(aiAnalysisErrorMessage(code ?? error.message))
+  }
+  if (!data || typeof data !== 'object' || !(data as GenerateGrowthLetterResult).letter) {
+    throw new Error(aiAnalysisErrorMessage('invalid_provider_response'))
+  }
+  return data as GenerateGrowthLetterResult
 }
 
 export async function saveExam(input: ExamInput, expectedVersion?: number): Promise<Exam> {

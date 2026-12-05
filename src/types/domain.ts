@@ -216,3 +216,103 @@ export interface StorageUsage {
   used_bytes: number
   file_count: number
 }
+
+export interface AiMistakeResolution {
+  id: string
+  exam_id: string
+  attachment_id: string
+  mistake_fingerprint: string
+  resolved_by: string
+  resolved_at: string
+}
+
+export interface AiMistakeInsightWithContext extends AiAttachmentInsight {
+  attachment: {
+    id: string
+    category: AttachmentCategory
+    subject: SubjectCode | null
+    original_name: string
+    page_order: number
+    sha256: string | null
+  }
+  exam: {
+    id: string
+    student_id: string
+    title: string
+    exam_date: string
+    kind: ExamKind
+    primary_subject: SubjectCode | null
+    visibility: Visibility
+  }
+}
+
+export interface ScannedSubjectScore {
+  subject: SubjectCode
+  score: number | null
+  full_score: number | null
+  rank_value: number | null
+  participant_count: number | null
+  confidence: number
+}
+
+export interface ScannedExamScoresResult {
+  model: string
+  promptVersion: string
+  title: string | null
+  exam_date: string | null
+  kind: ExamKind | null
+  primary_subject: SubjectCode | null
+  total_score: number | null
+  total_full_score: number | null
+  rank_value: number | null
+  participant_count: number | null
+  subjects: ScannedSubjectScore[]
+  field_confidences: {
+    title: number
+    exam_date: number
+    total_score: number
+    rank_value: number
+  }
+  overall_confidence: number
+  notes: string[]
+  uncertainties: string[]
+}
+
+export type GrowthLetterPeriodKey = 'recent_30d' | 'recent_90d' | 'recent_180d' | 'all'
+
+export interface AiGrowthLetterContent {
+  title: string
+  salutation: string
+  opening: string
+  highlights: string[]
+  growth_patterns: string[]
+  gentle_reminders: string[]
+  next_steps: string[]
+  closing: string
+  postscript: string
+}
+
+export interface AiGrowthLetter {
+  id: string
+  space_id: string
+  student_id: string
+  generated_by: string
+  visibility: Visibility
+  period_key: GrowthLetterPeriodKey | string
+  period_label: string
+  source_fingerprint: string
+  source_exam_ids: string[]
+  exam_count: number
+  model: string
+  prompt_version: string
+  title: string
+  content: AiGrowthLetterContent
+  usage: AiAttachmentInsightUsage | null
+  created_at: string
+  updated_at: string
+}
+
+export interface GenerateGrowthLetterResult {
+  letter: AiGrowthLetter
+  cached: boolean
+}
