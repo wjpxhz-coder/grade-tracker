@@ -8,21 +8,43 @@ export default defineConfig(({ mode }) => {
 
   return {
     base,
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/echarts') || id.includes('node_modules/echarts-for-react') || id.includes('node_modules/zrender')) {
+              return 'echarts-vendor'
+            }
+            if (id.includes('node_modules/@supabase/')) {
+              return 'supabase-vendor'
+            }
+            if (
+              id.includes('node_modules/react/') ||
+              id.includes('node_modules/react-dom/') ||
+              id.includes('node_modules/react-router') ||
+              id.includes('node_modules/@tanstack/react-query')
+            ) {
+              return 'react-vendor'
+            }
+            return undefined
+          },
+        },
+      },
+    },
     plugins: [
       react(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['favicon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'maskable-icon-512x512.png'],
+        includeAssets: ['apple-touch-icon.png'],
         manifest: {
           name: '我们的成绩手账',
           short_name: '成绩手账',
           description: '只属于两个人的成绩成长手账',
           lang: 'zh-CN',
           categories: ['education', 'lifestyle'],
-          theme_color: '#3f6e5a',
+          theme_color: '#f6f5f0',
           background_color: '#f6f5f0',
           display: 'standalone',
-          orientation: 'portrait',
           start_url: base,
           scope: base,
           icons: [
@@ -45,10 +67,24 @@ export default defineConfig(({ mode }) => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,ttf,json}'],
+          globPatterns: ['**/*.{js,css,html,svg,ico}'],
+          globIgnores: ['**/heic2any-*.js', '**/noto-sans-sc-*.woff2'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
           skipWaiting: true,
+          runtimeCaching: [
+            {
+              urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname.endsWith('.woff2'),
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'font-subsets',
+                expiration: {
+                  maxEntries: 40,
+                  maxAgeSeconds: 30 * 24 * 60 * 60,
+                },
+              },
+            },
+          ],
         },
       }),
     ],

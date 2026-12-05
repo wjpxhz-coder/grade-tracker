@@ -1,7 +1,7 @@
 import os
 from PIL import Image, ImageDraw
 
-def draw_sprout_icon(size: int, is_maskable: bool = False) -> Image.Image:
+def draw_sprout_icon(size: int, is_maskable: bool = False, opaque_square: bool = False) -> Image.Image:
     # Render at 4x scale for super sampling anti-aliasing
     scale = 4
     canvas_size = size * scale
@@ -11,11 +11,16 @@ def draw_sprout_icon(size: int, is_maskable: bool = False) -> Image.Image:
     bg_color = (63, 110, 90, 255)       # #3f6e5a
     stroke_color = (255, 254, 251, 255)  # #fffefb
 
-    if is_maskable:
-        # Maskable icons fill entire canvas with background color
+    if is_maskable or opaque_square:
+        # Fill entire canvas with opaque background color (maskable & iOS apple-touch-icon)
         draw.rectangle([0, 0, canvas_size, canvas_size], fill=bg_color)
-        # Emblem is centered within safe zone (e.g. 60% of size)
-        emblem_box = (int(canvas_size * 0.2), int(canvas_size * 0.2), int(canvas_size * 0.8), int(canvas_size * 0.8))
+        margin = 0.2 if is_maskable else 0.12
+        emblem_box = (
+            int(canvas_size * margin),
+            int(canvas_size * margin),
+            int(canvas_size * (1 - margin)),
+            int(canvas_size * (1 - margin)),
+        )
         emblem_w = emblem_box[2] - emblem_box[0]
         emblem_h = emblem_box[3] - emblem_box[1]
         ox = emblem_box[0]
@@ -108,8 +113,8 @@ def main():
     maskable_512 = draw_sprout_icon(512, is_maskable=True)
     maskable_512.save(os.path.join(public_dir, "maskable-icon-512x512.png"), "PNG")
     
-    # 4. apple-touch-icon.png (180x180)
-    apple_icon = draw_sprout_icon(180)
+    # 4. apple-touch-icon.png (180x180, opaque square so iOS never fills corners with black)
+    apple_icon = draw_sprout_icon(180, opaque_square=True).convert("RGB")
     apple_icon.save(os.path.join(public_dir, "apple-touch-icon.png"), "PNG")
 
     print("All PWA icons generated successfully.")

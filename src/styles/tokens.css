@@ -1,11 +1,14 @@
 :root {
-  font-family: 'Noto Sans SC Variable', 'Noto Sans SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-sans: 'Noto Sans SC Variable', 'Noto Sans SC', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', system-ui, sans-serif;
+  --font-display: 'Songti SC', 'Noto Serif SC', 'Source Han Serif SC', 'STSong', 'SimSun', Georgia, serif;
+  font-family: var(--font-sans);
   --ink: #17231d;
   --muted: #58655d;
   --faint: #6b786f;
   --line: #d8ded9;
   --line-soft: #e9ede9;
   --line-control: #829087;
+  --line-strong: #5c6d63;
   --paper: #fffefb;
   --canvas: #f6f5f0;
   --sage: #3f6e5a;
@@ -14,6 +17,8 @@
   --peach: #a65f46;
   --peach-soft: #f6e7e1;
   --peach-ink: #864733;
+  --steel: #3f6382;
+  --steel-soft: #e6eff6;
   --danger: #9e3f48;
   --danger-soft: #f7e7e7;
   --warning: #805d1f;
@@ -27,9 +32,10 @@
   --body-copy: #334239;
   --border-hover: #65766b;
   --storage-track: #e2e7e2;
-  --nav-glass: rgba(255, 254, 251, .91);
-  --header-glass: rgba(246, 245, 240, .9);
-  --bottom-nav-glass: rgba(255, 254, 251, .94);
+  --nav-glass: rgba(255, 254, 251, .92);
+  --header-glass: rgba(246, 245, 240, .91);
+  --card-glass: rgba(255, 254, 251, .92);
+  --bottom-nav-glass: rgba(255, 254, 251, .95);
   --hero-start: #dce8df;
   --hero-middle: #edf0e8;
   --hero-end: #f1e5dc;
@@ -51,6 +57,7 @@
   --radius-lg: 24px;
   --ease-out: cubic-bezier(.22, 1, .36, 1);
   --duration-fast: 160ms;
+  --duration-normal: 220ms;
   --duration-base: 220ms;
   --duration-slow: 280ms;
 }
@@ -62,6 +69,7 @@
   --line: #313a35;
   --line-soft: #28312c;
   --line-control: #66736b;
+  --line-strong: #87988e;
   --paper: #171e1a;
   --canvas: #111713;
   --sage: #82af97;
@@ -70,6 +78,8 @@
   --peach: #e19b7d;
   --peach-soft: #402b25;
   --peach-ink: #efb39a;
+  --steel: #89b5d9;
+  --steel-soft: #1f2e3a;
   --danger: #ee9499;
   --danger-soft: #402529;
   --warning: #e0bd76;
@@ -83,9 +93,10 @@
   --body-copy: #ced6d0;
   --border-hover: #809087;
   --storage-track: #29332d;
-  --nav-glass: rgba(20, 27, 23, .91);
-  --header-glass: rgba(17, 23, 19, .9);
-  --bottom-nav-glass: rgba(23, 30, 26, .94);
+  --nav-glass: rgba(20, 27, 23, .92);
+  --header-glass: rgba(17, 23, 19, .91);
+  --card-glass: rgba(23, 30, 26, .92);
+  --bottom-nav-glass: rgba(23, 30, 26, .95);
   --hero-start: #1d3027;
   --hero-middle: #18241e;
   --hero-end: #2d241f;

@@ -22,6 +22,13 @@ export interface Profile {
   updated_at?: string
 }
 
+export interface SpaceSettings {
+  id: string
+  name: string
+  default_participant_count: number | null
+  default_subject_full_scores: Record<SubjectCode, number>
+}
+
 export interface SpaceMember {
   space_id: string
   user_id: string

@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Eye, EyeOff, KeyRound, Leaf, LoaderCircle, ShieldCheck } from 'lucide-react'
+import { Eye, EyeOff, KeyRound, LoaderCircle, ShieldCheck, Sprout } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -44,7 +44,7 @@ export function LoginPage() {
         <div className="login-hero__orb login-hero__orb--one" />
         <div className="login-hero__orb login-hero__orb--two" />
         <div className="login-hero__content">
-          <span className="login-logo"><Leaf size={28} /></span>
+          <span className="login-logo"><Sprout size={28} aria-hidden="true" /></span>
           <p className="eyebrow">只属于两个人的成长空间</p>
           <h1>把每一次努力，<br />都留在时间里。</h1>
           <p>记录分数、排名、试卷和当时的想法。不是为了比较，而是一起看见走过的路。</p>
@@ -62,9 +62,9 @@ export function LoginPage() {
               <p>请复制 <code>.env.example</code> 为 <code>.env.local</code>，填写 Supabase URL 和 publishable key 后重新启动。</p>
             </div>
           ) : profilesQuery.isLoading ? (
-            <div className="login-loading"><LoaderCircle className="spin" />正在读取两个账号…</div>
+            <div className="login-loading" role="status"><LoaderCircle className="spin" aria-hidden="true" />正在读取两个账号…</div>
           ) : profilesQuery.error ? (
-            <div className="setup-notice setup-notice--error"><strong>账号读取失败</strong><p>{profilesQuery.error.message}</p></div>
+            <div className="setup-notice setup-notice--error" role="alert"><strong>账号读取失败</strong><p>{profilesQuery.error.message}</p></div>
           ) : profilesQuery.data?.length !== 2 ? (
             <div className="setup-notice"><strong>请先初始化双账号</strong><p>运行 <code>npm run bootstrap:users</code> 后，这里会显示两个昵称。</p></div>
           ) : (
@@ -82,7 +82,7 @@ export function LoginPage() {
             <span>口令</span>
             <div className="password-field">
               <input autoComplete="current-password" type={showPassword ? 'text' : 'password'} value={password} onChange={(event) => setPassword(event.target.value)} placeholder="输入你的口令" disabled={!selected || submitting} />
-              <button type="button" onClick={() => setShowPassword((value) => !value)} aria-label={showPassword ? '隐藏口令' : '显示口令'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+              <button type="button" onClick={() => setShowPassword((value) => !value)} disabled={!selected || submitting} aria-label={showPassword ? '隐藏口令' : '显示口令'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
           </label>
           <button className="button button--primary button--wide" type="submit" disabled={!selected || submitting}>

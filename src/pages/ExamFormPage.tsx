@@ -38,6 +38,11 @@ export interface FormState {
   subjects: Record<SubjectCode, SubjectField>
 }
 
+export interface ExamFormDefaults {
+  participantCount?: number | null
+  subjectFullScores?: Partial<Record<SubjectCode, number>>
+}
+
 interface PendingAnswerSheet {
   id: string
   subject: SubjectCode
@@ -60,12 +65,29 @@ export interface ExamFormSummary {
   pendingImageCount: number
 }
 
-export function emptySubjects(): Record<SubjectCode, SubjectField> {
+function resolveParticipantDefault(defaults?: ExamFormDefaults): string {
+  if (defaults && 'participantCount' in defaults) {
+    return defaults.participantCount === null || defaults.participantCount === undefined
+      ? ''
+      : String(defaults.participantCount)
+  }
+  return '1400'
+}
+
+function resolveSubjectFullScore(subject: SubjectCode, defaults?: ExamFormDefaults): number {
+  const custom = defaults?.subjectFullScores?.[subject]
+  return typeof custom === 'number' && Number.isFinite(custom) && custom > 0
+    ? custom
+    : DEFAULT_SUBJECT_FULL_SCORES[subject]
+}
+
+export function emptySubjects(defaults?: ExamFormDefaults): Record<SubjectCode, SubjectField> {
+  const participant = resolveParticipantDefault(defaults)
   return Object.fromEntries(SUBJECT_CODES.map((subject) => [subject, {
     score: '',
-    fullScore: String(DEFAULT_SUBJECT_FULL_SCORES[subject]),
+    fullScore: String(resolveSubjectFullScore(subject, defaults)),
     rank: '',
-    participantCount: '1400',
+    participantCount: participant,
   }])) as Record<SubjectCode, SubjectField>
 }
 
@@ -80,9 +102,10 @@ function isInvalidNumber(value: string): boolean {
   return value.trim() !== '' && !Number.isFinite(Number(value))
 }
 
-export function initialForm(studentId = ''): FormState {
+export function initialForm(studentId = '', defaults?: ExamFormDefaults): FormState {
   const now = new Date()
   const localDate = new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
+  const totalFull = SUBJECT_CODES.reduce((sum, subject) => sum + resolveSubjectFullScore(subject, defaults), 0)
   return {
     studentId,
     title: '',
@@ -90,15 +113,15 @@ export function initialForm(studentId = ''): FormState {
     kind: 'comprehensive',
     primarySubject: 'math',
     totalScore: '',
-    totalFullScore: String(Object.values(DEFAULT_SUBJECT_FULL_SCORES).reduce((sum, value) => sum + value, 0)),
+    totalFullScore: String(totalFull),
     rankValue: '',
-    participantCount: '1400',
+    participantCount: resolveParticipantDefault(defaults),
     rankScope: 'overall',
     visibility: 'shared',
     academicYear: '',
     term: '',
     category: '',
-    subjects: emptySubjects(),
+    subjects: emptySubjects(defaults),
   }
 }
 
@@ -119,7 +142,7 @@ export function deriveExamFormSummary(form: FormState, pendingImageCount: number
   const subjectRowsWithContent = form.kind === 'comprehensive'
     ? SUBJECT_CODES.filter((subject) => {
       const row = form.subjects[subject]
-      return row.score.trim() !== '' || row.rank.trim() !== '' || row.participantCount.trim() !== ''
+      return row.score.trim() !== '' || row.rank.trim() !== ''
     })
     : []
   const incompleteSubjects = subjectRowsWithContent.filter((subject) => {
@@ -129,7 +152,7 @@ export function deriveExamFormSummary(form: FormState, pendingImageCount: number
   for (const subject of incompleteSubjects) missingFields.push(`${SUBJECT_LABELS[subject]}满分`)
 
   const basicsComplete = Boolean(form.studentId && form.title.trim() && form.examDate && (form.kind !== 'single_subject' || form.primarySubject))
-  const totalHasContent = [form.totalScore, form.rankValue, form.participantCount].some((value) => value.trim() !== '')
+  const totalHasContent = form.totalScore.trim() !== '' || form.rankValue.trim() !== ''
   const resultInvalid = [form.totalScore, form.totalFullScore, form.rankValue, form.participantCount].some(isInvalidNumber)
     || (totalScore !== null && (totalFullScore === null || totalScore < 0 || totalScore > totalFullScore))
     || (totalFullScore !== null && totalFullScore <= 0)
@@ -239,26 +262,78 @@ export function buildSubjectScoreInputs(form: FormState): ExamInput['subject_sco
     const fullScore = optionalNumber(row.fullScore)
     const subjectRank = optionalNumber(row.rank)
     const subjectCount = optionalNumber(row.participantCount)
-    if (score === null && fullScore === null && subjectRank === null && subjectCount === null) return []
+    // Only persist subjects where the user actually entered a score or rank,
+    // avoiding dirty empty rows from prefilled fullScore/participantCount defaults.
+    if (score === null && subjectRank === null) return []
     return [{ subject, score, full_score: fullScore, rank_value: subjectRank, participant_count: subjectCount }]
   })
+}
+
+export function computeScoredSubjectSummary(
+  subjects: Record<SubjectCode, SubjectField>,
+): {
+  subjectSum: number
+  subjectFullSum: number
+  scoredSubjectCount: number
+  unpairedSubjectCount: number
+  subjectSummaryComplete: boolean
+} {
+  let subjectSum = 0
+  let subjectFullSum = 0
+  let scoredSubjectCount = 0
+  let unpairedSubjectCount = 0
+
+  for (const subject of SUBJECT_CODES) {
+    const row = subjects[subject]
+    const score = optionalNumber(row.score)
+    if (score === null) continue
+    scoredSubjectCount += 1
+    subjectSum += score
+    const full = optionalNumber(row.fullScore)
+    if (full === null) {
+      unpairedSubjectCount += 1
+    } else {
+      subjectFullSum += full
+    }
+  }
+
+  return {
+    subjectSum,
+    subjectFullSum,
+    scoredSubjectCount,
+    unpairedSubjectCount,
+    subjectSummaryComplete: scoredSubjectCount > 0 && unpairedSubjectCount === 0,
+  }
 }
 
 export function ExamFormPage() {
   const { examId } = useParams()
   const isEditing = Boolean(examId)
-  const { user, profile, profiles, membership } = useAuth()
+  const { user, profile, profiles, membership, spaceSettings } = useAuth()
   const { studentId: scopedStudentId } = useStudentScope()
   const { showToast } = useToast()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const [form, setForm] = useState<FormState>(() => initialForm(scopedStudentId || profile?.id))
+
+  const defaults = useMemo<ExamFormDefaults | undefined>(() => (
+    spaceSettings
+      ? {
+          participantCount: spaceSettings.default_participant_count,
+          subjectFullScores: spaceSettings.default_subject_full_scores,
+        }
+      : undefined
+  ), [spaceSettings])
+
+  const [form, setForm] = useState<FormState>(() => initialForm(scopedStudentId || profile?.id, defaults))
   const [autoTotal, setAutoTotal] = useState(true)
   const [pendingSubject, setPendingSubject] = useState<SubjectCode>('math')
   const [pendingAnswerSheets, setPendingAnswerSheets] = useState<PendingAnswerSheet[]>([])
   const [uploadStatus, setUploadStatus] = useState('')
   const answerSheetInput = useRef<HTMLInputElement>(null)
   const studentSelectionTouched = useRef(false)
+  const formTouchedRef = useRef(false)
+  const hydratedExamKeyRef = useRef<string | null>(null)
+  const appliedDefaultsRef = useRef(false)
   const detailQuery = useQuery({ queryKey: ['exam', examId], queryFn: () => getExamDetails(examId!), enabled: isEditing })
 
   useEffect(() => {
@@ -269,11 +344,26 @@ export function ExamFormPage() {
   }, [isEditing, profile?.id, scopedStudentId])
 
   useEffect(() => {
+    if (isEditing || !defaults || formTouchedRef.current || appliedDefaultsRef.current) return
+    appliedDefaultsRef.current = true
+    setForm((current) => initialForm(current.studentId, defaults))
+  }, [defaults, isEditing])
+
+  useEffect(() => {
     const exam = detailQuery.data
     if (!exam) return
-    const subjects = emptySubjects()
+    const key = `${exam.id}:${exam.version}`
+    if (hydratedExamKeyRef.current === key) return
+    hydratedExamKeyRef.current = key
+
+    const empty = Object.fromEntries(SUBJECT_CODES.map((subject) => [subject, {
+      score: '',
+      fullScore: String(resolveSubjectFullScore(subject, defaults)),
+      rank: '',
+      participantCount: resolveParticipantDefault(defaults),
+    }])) as Record<SubjectCode, SubjectField>
     for (const item of exam.subject_scores) {
-      subjects[item.subject] = {
+      empty[item.subject] = {
         score: item.score?.toString() ?? '',
         fullScore: item.full_score?.toString() ?? '',
         rank: item.rank_value?.toString() ?? '',
@@ -298,41 +388,64 @@ export function ExamFormPage() {
       academicYear: exam.academic_year ?? '',
       term: exam.term ?? '',
       category: exam.category ?? '',
-      subjects,
+      subjects: empty,
     })
     setAutoTotal(false)
-  }, [detailQuery.data])
+  }, [defaults, detailQuery.data])
 
-  const subjectSum = useMemo(() => SUBJECT_CODES.reduce((sum, subject) => sum + (optionalNumber(form.subjects[subject].score) ?? 0), 0), [form.subjects])
-  const subjectFullSum = useMemo(() => SUBJECT_CODES.reduce((sum, subject) => sum + (optionalNumber(form.subjects[subject].fullScore) ?? 0), 0), [form.subjects])
-  const scoredSubjectCount = useMemo(() => SUBJECT_CODES.filter((subject) => optionalNumber(form.subjects[subject].score) !== null).length, [form.subjects])
-  const fullScoreSubjectCount = useMemo(() => SUBJECT_CODES.filter((subject) => optionalNumber(form.subjects[subject].fullScore) !== null).length, [form.subjects])
-  const unpairedSubjectCount = useMemo(() => SUBJECT_CODES.filter((subject) => optionalNumber(form.subjects[subject].score) !== null && optionalNumber(form.subjects[subject].fullScore) === null).length, [form.subjects])
-  const subjectSummaryComplete = scoredSubjectCount > 0 && unpairedSubjectCount === 0
+  const {
+    subjectSum,
+    subjectFullSum,
+    scoredSubjectCount,
+    unpairedSubjectCount,
+    subjectSummaryComplete,
+  } = useMemo(() => computeScoredSubjectSummary(form.subjects), [form.subjects])
+
+  const defaultComprehensiveFullScore = useMemo(
+    () => SUBJECT_CODES.reduce((sum, subject) => sum + resolveSubjectFullScore(subject, defaults), 0),
+    [defaults],
+  )
+
+  function updateForm(updater: (current: FormState) => FormState) {
+    formTouchedRef.current = true
+    setForm(updater)
+  }
 
   function applySubjectSum() {
-    setForm((current) => ({ ...current, totalScore: subjectSummaryComplete ? String(subjectSum) : '', totalFullScore: fullScoreSubjectCount ? String(subjectFullSum) : '' }))
+    updateForm((current) => ({
+      ...current,
+      totalScore: subjectSummaryComplete ? String(subjectSum) : '',
+      totalFullScore: scoredSubjectCount > 0 ? String(subjectFullSum) : String(defaultComprehensiveFullScore),
+    }))
     setAutoTotal(true)
   }
 
   function updateSubject(subject: SubjectCode, field: keyof SubjectField, value: string) {
-    setForm((current) => {
+    updateForm((current) => {
       const subjects = { ...current.subjects, [subject]: { ...current.subjects[subject], [field]: value } }
       if (!autoTotal || (field !== 'score' && field !== 'fullScore')) return { ...current, subjects }
-      const scoreCount = SUBJECT_CODES.filter((code) => optionalNumber(subjects[code].score) !== null).length
-      const fullCount = SUBJECT_CODES.filter((code) => optionalNumber(subjects[code].fullScore) !== null).length
-      const summaryComplete = scoreCount > 0 && SUBJECT_CODES.every((code) => optionalNumber(subjects[code].score) === null || optionalNumber(subjects[code].fullScore) !== null)
-      const score = SUBJECT_CODES.reduce((sum, code) => sum + (optionalNumber(subjects[code].score) ?? 0), 0)
-      const full = SUBJECT_CODES.reduce((sum, code) => sum + (optionalNumber(subjects[code].fullScore) ?? 0), 0)
-      return { ...current, subjects, totalScore: summaryComplete ? String(score) : '', totalFullScore: fullCount ? String(full) : '' }
+      const summary = computeScoredSubjectSummary(subjects)
+      return {
+        ...current,
+        subjects,
+        totalScore: summary.subjectSummaryComplete ? String(summary.subjectSum) : '',
+        totalFullScore: summary.scoredSubjectCount > 0
+          ? String(summary.subjectFullSum)
+          : String(defaultComprehensiveFullScore),
+      }
     })
   }
 
   function changeExamKind(kind: ExamKind) {
     const defaultFullScore = kind === 'single_subject'
-      ? DEFAULT_SUBJECT_FULL_SCORES[form.primarySubject]
-      : Object.values(DEFAULT_SUBJECT_FULL_SCORES).reduce((sum, value) => sum + value, 0)
-    setForm((current) => ({ ...current, kind, rankScope: kind === 'single_subject' ? 'subject' : 'overall', totalFullScore: String(defaultFullScore) }))
+      ? resolveSubjectFullScore(form.primarySubject, defaults)
+      : defaultComprehensiveFullScore
+    updateForm((current) => ({
+      ...current,
+      kind,
+      rankScope: kind === 'single_subject' ? 'subject' : 'overall',
+      totalFullScore: String(defaultFullScore),
+    }))
     if (kind === 'single_subject') {
       setPendingSubject(form.primarySubject)
       setPendingAnswerSheets((current) => current.map((item) => ({ ...item, subject: form.primarySubject })))
@@ -341,7 +454,11 @@ export function ExamFormPage() {
   }
 
   function changePrimarySubject(subject: SubjectCode) {
-    setForm((current) => ({ ...current, primarySubject: subject, totalFullScore: String(DEFAULT_SUBJECT_FULL_SCORES[subject]) }))
+    updateForm((current) => ({
+      ...current,
+      primarySubject: subject,
+      totalFullScore: String(resolveSubjectFullScore(subject, defaults)),
+    }))
     setPendingSubject(subject)
     setPendingAnswerSheets((current) => current.map((item) => ({ ...item, subject })))
     setAutoTotal(true)
@@ -393,6 +510,7 @@ export function ExamFormPage() {
       const saved = await saveExam(payload, detailQuery.data?.version)
       let uploadedCount = 0
       let uploadError: string | null = null
+      const pageOrderBase = Math.max(-1, ...(detailQuery.data?.attachments ?? []).map((item) => item.page_order)) + 1
       for (let index = 0; index < pendingAnswerSheets.length; index += 1) {
         setUploadStatus(`正在上传答题卡 ${index + 1} / ${pendingAnswerSheets.length}`)
         try {
@@ -402,7 +520,7 @@ export function ExamFormPage() {
             uploaderId: user!.id,
             category: 'answer_sheet',
             subject: pendingAnswerSheets[index].subject,
-            pageOrder: (detailQuery.data?.attachments.length ?? 0) + index,
+            pageOrder: pageOrderBase + index,
           })
           uploadedCount += 1
         } catch (error) {
@@ -414,7 +532,12 @@ export function ExamFormPage() {
       return { saved, uploadedCount, uploadError }
     },
     onSuccess: async ({ saved, uploadedCount, uploadError }) => {
-      await queryClient.invalidateQueries({ queryKey: ['exams'] })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['exams'] }),
+        queryClient.invalidateQueries({ queryKey: ['exam', saved.id] }),
+        queryClient.invalidateQueries({ queryKey: ['subject-scores'] }),
+        queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
+      ])
       if (uploadError) {
         showToast(`考试已保存，已上传 ${uploadedCount} 张答题卡；其余图片失败：${uploadError}`, 'error')
       } else {
@@ -438,8 +561,15 @@ export function ExamFormPage() {
   }
 
   return (
-    <div className="page form-page">
-      <header className="form-page__header"><Link to={examId ? `/exams/${examId}` : '/exams'} className="icon-button" aria-label="返回"><ArrowLeft /></Link><div><p className="eyebrow">{isEditing ? '共同编辑' : '新的记录'}</p><h1>{isEditing ? '编辑考试' : '添加一场考试'}</h1></div><button className="button button--primary" type="button" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()}>{saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}{uploadStatus || (saveMutation.isPending ? '保存中…' : '保存')}</button></header>
+    <form className="page form-page" onSubmit={(event) => { event.preventDefault(); saveMutation.mutate() }} noValidate>
+      <header className="form-page__header">
+        <Link to={examId ? `/exams/${examId}` : '/exams'} className="icon-button" aria-label="返回"><ArrowLeft /></Link>
+        <div><p className="eyebrow">{isEditing ? '共同编辑' : '新的记录'}</p><h1>{isEditing ? '编辑考试' : '添加一场考试'}</h1></div>
+        <button className="button button--primary form-page__save-btn" type="submit" disabled={saveMutation.isPending}>
+          {saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
+          <span>{uploadStatus || (saveMutation.isPending ? '保存中…' : '保存')}</span>
+        </button>
+      </header>
 
       <div className="form-workspace">
         <nav className="form-section-nav" aria-label="考试表单章节">
@@ -460,36 +590,50 @@ export function ExamFormPage() {
         <section id="exam-section-basics" className="panel form-section" aria-labelledby="exam-section-basics-title">
           <div className="form-section__heading"><span>1</span><div><h2 id="exam-section-basics-title">这是一场什么考试？</h2><p>先写下基本信息，成绩可以之后再补。</p></div></div>
           <div className="form-grid">
-            <label className="field field--span-2"><span>考试名称 *</span><input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="例如：高二上学期期中考试" maxLength={80} /></label>
-            <label className="field"><span>成绩属于 *</span><select value={form.studentId} disabled={isEditing} onChange={(event) => { studentSelectionTouched.current = true; setForm({ ...form, studentId: event.target.value }) }}>{profiles.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>{isEditing ? <small>创建后不能更改成绩所属人。</small> : null}</label>
-            <label className="field"><span>考试日期 *</span><input type="date" value={form.examDate} onChange={(event) => setForm({ ...form, examDate: event.target.value })} /></label>
+            <label className="field field--span-2"><span>考试名称 *</span><input required aria-required="true" value={form.title} onChange={(event) => updateForm((current) => ({ ...current, title: event.target.value }))} placeholder="例如：高二上学期期中考试" maxLength={120} /></label>
+            <label className="field"><span>成绩属于 *</span><select value={form.studentId} disabled={isEditing} onChange={(event) => { studentSelectionTouched.current = true; updateForm((current) => ({ ...current, studentId: event.target.value })) }}>{profiles.map((item) => <option key={item.id} value={item.id}>{item.display_name}</option>)}</select>{isEditing ? <small>创建后不能更改成绩所属人。</small> : null}</label>
+            <label className="field"><span>考试日期 *</span><input required aria-required="true" type="date" value={form.examDate} onChange={(event) => updateForm((current) => ({ ...current, examDate: event.target.value }))} /></label>
             <label className="field"><span>考试类型</span><select value={form.kind} onChange={(event) => changeExamKind(event.target.value as ExamKind)}><option value="comprehensive">综合考试</option><option value="single_subject">单科测验</option></select></label>
             {form.kind === 'single_subject' ? <label className="field"><span>测验科目</span><select value={form.primarySubject} onChange={(event) => changePrimarySubject(event.target.value as SubjectCode)}>{SUBJECT_CODES.map((subject) => <option key={subject} value={subject}>{SUBJECT_LABELS[subject]}</option>)}</select></label> : null}
-            <label className="field"><span>学年（可选）</span><input value={form.academicYear} onChange={(event) => setForm({ ...form, academicYear: event.target.value })} placeholder="2026-2027" /></label>
-            <label className="field"><span>学期（可选）</span><input value={form.term} onChange={(event) => setForm({ ...form, term: event.target.value })} placeholder="高二上学期" /></label>
-            <label className="field"><span>分类（可选）</span><input value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} placeholder="月考、期中、模拟考…" /></label>
+            <label className="field"><span>学年（可选）</span><input value={form.academicYear} onChange={(event) => updateForm((current) => ({ ...current, academicYear: event.target.value }))} placeholder="2026-2027" maxLength={30} /></label>
+            <label className="field"><span>学期（可选）</span><input value={form.term} onChange={(event) => updateForm((current) => ({ ...current, term: event.target.value }))} placeholder="高二上学期" maxLength={40} /></label>
+            <label className="field"><span>分类（可选）</span><input value={form.category} onChange={(event) => updateForm((current) => ({ ...current, category: event.target.value }))} placeholder="月考、期中、模拟考…" maxLength={60} /></label>
           </div>
         </section>
 
         <section id="exam-section-results" className="panel form-section" aria-labelledby="exam-section-results-title">
           <div className="form-section__heading"><span>2</span><div><h2 id="exam-section-results-title">{form.kind === 'single_subject' ? `${SUBJECT_LABELS[form.primarySubject]}成绩与排名` : '总成绩与排名'}</h2><p>不知道的项目可以留空，不会按 0 处理。</p></div></div>
           <div className="form-grid">
-            <label className="field"><span>{form.kind === 'single_subject' ? '得分' : '总得分'}</span><input inputMode="decimal" value={form.totalScore} onChange={(event) => { setAutoTotal(false); setForm({ ...form, totalScore: event.target.value }) }} placeholder="例如 612" /></label>
-            <label className="field"><span>{form.kind === 'single_subject' ? '满分' : '总满分'}</span><input inputMode="decimal" value={form.totalFullScore} onChange={(event) => { setAutoTotal(false); setForm({ ...form, totalFullScore: event.target.value }) }} placeholder="例如 750" /></label>
-            <label className="field"><span>年级排名</span><input inputMode="numeric" value={form.rankValue} onChange={(event) => setForm({ ...form, rankValue: event.target.value })} placeholder="例如 38" /></label>
-            <label className="field"><span>参考人数</span><input inputMode="numeric" value={form.participantCount} onChange={(event) => setForm({ ...form, participantCount: event.target.value })} placeholder="例如 860" /></label>
-            <label className="field"><span>排名范围</span><select value={form.kind === 'single_subject' ? 'subject' : form.rankScope} disabled={form.kind === 'single_subject'} onChange={(event) => setForm({ ...form, rankScope: event.target.value as RankScope })}><option value="overall">综合年级排名</option><option value="subject">单科年级排名</option></select></label>
+            <label className="field"><span>{form.kind === 'single_subject' ? '得分' : '总得分'}</span><input inputMode="decimal" value={form.totalScore} onChange={(event) => { setAutoTotal(false); updateForm((current) => ({ ...current, totalScore: event.target.value })) }} placeholder="例如 612" /></label>
+            <label className="field"><span>{form.kind === 'single_subject' ? '满分' : '总满分'}</span><input inputMode="decimal" value={form.totalFullScore} onChange={(event) => { setAutoTotal(false); updateForm((current) => ({ ...current, totalFullScore: event.target.value })) }} placeholder="例如 750" /></label>
+            <label className="field"><span>年级排名</span><input inputMode="numeric" value={form.rankValue} onChange={(event) => updateForm((current) => ({ ...current, rankValue: event.target.value }))} placeholder="例如 38" /></label>
+            <label className="field"><span>参考人数</span><input inputMode="numeric" value={form.participantCount} onChange={(event) => updateForm((current) => ({ ...current, participantCount: event.target.value }))} placeholder="例如 860" /></label>
+            <label className="field"><span>排名范围</span><select value={form.kind === 'single_subject' ? 'subject' : form.rankScope} disabled={form.kind === 'single_subject'} onChange={(event) => updateForm((current) => ({ ...current, rankScope: event.target.value as RankScope }))}><option value="overall">综合年级排名</option><option value="subject">单科年级排名</option></select></label>
           </div>
         </section>
 
         <section id="exam-section-subjects" className="panel form-section form-section--wide" aria-labelledby="exam-section-subjects-title">
-          <div className="form-section__heading"><span>3</span><div><h2 id="exam-section-subjects-title">可选分科成绩</h2><p>{form.kind === 'comprehensive' ? '填写任意科目后，系统会自动汇总总分；你仍可手动调整。' : '单科测验的成绩已在上一节统一填写。'}</p></div></div>
+          <div className="form-section__heading"><span>3</span><div><h2 id="exam-section-subjects-title">可选分科成绩</h2><p>{form.kind === 'comprehensive' ? '填写任意科目后，系统会自动汇总已填科目的得分与满分；未填科目不会写入。' : '单科测验的成绩已在上一节统一填写。'}</p></div></div>
           {form.kind === 'comprehensive' ? <>
             <div className="subject-table" role="table" aria-label="分科成绩">
-              <div className="subject-table__head" role="row"><span>科目</span><span>得分</span><span>满分</span><span>单科排名</span><span>参考人数</span></div>
-              {SUBJECT_CODES.map((subject) => <div className="subject-table__row" role="row" key={subject}><strong>{SUBJECT_LABELS[subject]}</strong><label className="subject-table__cell"><span>得分</span><input aria-label={`${SUBJECT_LABELS[subject]}得分`} inputMode="decimal" value={form.subjects[subject].score} onChange={(event) => updateSubject(subject, 'score', event.target.value)} placeholder="—" /></label><label className="subject-table__cell"><span>满分</span><input aria-label={`${SUBJECT_LABELS[subject]}满分`} inputMode="decimal" value={form.subjects[subject].fullScore} onChange={(event) => updateSubject(subject, 'fullScore', event.target.value)} placeholder="—" /></label><label className="subject-table__cell"><span>单科排名</span><input aria-label={`${SUBJECT_LABELS[subject]}排名`} inputMode="numeric" value={form.subjects[subject].rank} onChange={(event) => updateSubject(subject, 'rank', event.target.value)} placeholder="—" /></label><label className="subject-table__cell"><span>参考人数</span><input aria-label={`${SUBJECT_LABELS[subject]}参考人数`} inputMode="numeric" value={form.subjects[subject].participantCount} onChange={(event) => updateSubject(subject, 'participantCount', event.target.value)} placeholder="—" /></label></div>)}
+              <div className="subject-table__head" role="row">
+                <span role="columnheader">科目</span>
+                <span role="columnheader">得分</span>
+                <span role="columnheader">满分</span>
+                <span role="columnheader">单科排名</span>
+                <span role="columnheader">参考人数</span>
+              </div>
+              {SUBJECT_CODES.map((subject) => (
+                <div className="subject-table__row" role="row" key={subject}>
+                  <strong role="rowheader">{SUBJECT_LABELS[subject]}</strong>
+                  <label className="subject-table__cell" role="cell"><span>得分</span><input aria-label={`${SUBJECT_LABELS[subject]}得分`} inputMode="decimal" value={form.subjects[subject].score} onChange={(event) => updateSubject(subject, 'score', event.target.value)} placeholder="—" /></label>
+                  <label className="subject-table__cell" role="cell"><span>满分</span><input aria-label={`${SUBJECT_LABELS[subject]}满分`} inputMode="decimal" value={form.subjects[subject].fullScore} onChange={(event) => updateSubject(subject, 'fullScore', event.target.value)} placeholder="—" /></label>
+                  <label className="subject-table__cell" role="cell"><span>单科排名</span><input aria-label={`${SUBJECT_LABELS[subject]}排名`} inputMode="numeric" value={form.subjects[subject].rank} onChange={(event) => updateSubject(subject, 'rank', event.target.value)} placeholder="—" /></label>
+                  <label className="subject-table__cell" role="cell"><span>参考人数</span><input aria-label={`${SUBJECT_LABELS[subject]}参考人数`} inputMode="numeric" value={form.subjects[subject].participantCount} onChange={(event) => updateSubject(subject, 'participantCount', event.target.value)} placeholder="—" /></label>
+                </div>
+              ))}
             </div>
-            {scoredSubjectCount ? <div className={`sum-hint${totalDiff || !subjectSummaryComplete ? ' sum-hint--warning' : ''}`}><Calculator size={18} /><span>{subjectSummaryComplete ? `分科合计：${subjectSum} / ${subjectFullSum}${totalDiff ? '，与手动总分不同' : '，已同步到总分'}` : `有 ${unpairedSubjectCount} 科填写得分后缺少满分，未自动汇总得分`}</span>{subjectSummaryComplete && (totalDiff || !autoTotal) ? <button type="button" onClick={applySubjectSum}>使用分科合计</button> : subjectSummaryComplete ? <Check size={17} /> : <Info size={17} />}</div> : null}
+            {scoredSubjectCount ? <div className={`sum-hint${totalDiff || !subjectSummaryComplete ? ' sum-hint--warning' : ''}`}><Calculator size={18} /><span>{subjectSummaryComplete ? `已填 ${scoredSubjectCount} 科合计：${subjectSum} / ${subjectFullSum}${totalDiff ? '，与手动总分不同' : '，已同步到总分'}` : `有 ${unpairedSubjectCount} 科填写得分后缺少满分，未自动汇总得分`}</span>{subjectSummaryComplete && (totalDiff || !autoTotal) ? <button type="button" onClick={applySubjectSum}>使用分科合计</button> : subjectSummaryComplete ? <Check size={17} /> : <Info size={17} />}</div> : null}
           </> : <div className="form-section__not-applicable"><Check size={18} /><span><strong>{SUBJECT_LABELS[form.primarySubject]}单科记录</strong><small>无需重复填写分科表。</small></span></div>}
         </section>
 
@@ -498,7 +642,7 @@ export function ExamFormPage() {
           <div className="answer-sheet-picker">
             {form.kind === 'comprehensive' ? <label className="field"><span>所属科目</span><select value={pendingSubject} onChange={(event) => setPendingSubject(event.target.value as SubjectCode)}>{SUBJECT_CODES.map((subject) => <option key={subject} value={subject}>{SUBJECT_LABELS[subject]}</option>)}</select></label> : <div className="answer-sheet-picker__subject"><span>所属科目</span><strong>{SUBJECT_LABELS[form.primarySubject]}</strong></div>}
             <button className="button button--secondary" type="button" onClick={() => answerSheetInput.current?.click()}><Upload size={16} />选择答题卡图片</button>
-            <input ref={answerSheetInput} hidden type="file" accept="image/jpeg,image/png,image/webp,.heic,.heif" multiple onChange={(event) => queueAnswerSheets(event.target.files)} />
+            <input ref={answerSheetInput} hidden type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple onChange={(event) => queueAnswerSheets(event.target.files)} />
           </div>
           {pendingAnswerSheets.length ? <div className="pending-answer-sheets">{pendingAnswerSheets.map((item) => <div key={item.id}><ImagePlus size={18} /><span><strong>{SUBJECT_LABELS[item.subject]}答题卡</strong><small>{item.file.name}</small></span><button type="button" aria-label={`移除${item.file.name}`} onClick={() => setPendingAnswerSheets((current) => current.filter((candidate) => candidate.id !== item.id))}><Trash2 size={16} /></button></div>)}</div> : <p className="muted-copy answer-sheet-empty">还没有选择图片；支持 JPG、PNG、WebP、HEIC/HEIF，可一次选择多张。</p>}
         </section>
@@ -506,14 +650,14 @@ export function ExamFormPage() {
         <section id="exam-section-visibility" className="panel form-section form-section--wide" aria-labelledby="exam-section-visibility-title">
           <div className="form-section__heading"><span>5</span><div><h2 id="exam-section-visibility-title">谁可以看到？</h2><p>默认双方共享；私密记录只能创建给自己。</p></div></div>
           <div className="visibility-options">
-            <button type="button" aria-pressed={form.visibility === 'shared'} className={form.visibility === 'shared' ? 'visibility-option visibility-option--active' : 'visibility-option'} onClick={() => setForm({ ...form, visibility: 'shared' })}><Users /><span><strong>双方可见</strong><small>两个人都能查看和共同编辑</small></span>{form.visibility === 'shared' ? <Check /> : null}</button>
-            <button type="button" aria-pressed={form.visibility === 'private'} disabled={isEditing && form.studentId !== user?.id} className={form.visibility === 'private' ? 'visibility-option visibility-option--active' : 'visibility-option'} onClick={() => { studentSelectionTouched.current = true; setForm({ ...form, visibility: 'private', studentId: isEditing ? form.studentId : (user?.id ?? form.studentId) }) }}><LockKeyhole /><span><strong>仅自己可见</strong><small>{isEditing && form.studentId !== user?.id ? '只有成绩所属人可以转为私密' : '只有当前账号可以查看和维护'}</small></span>{form.visibility === 'private' ? <Check /> : null}</button>
+            <button type="button" aria-pressed={form.visibility === 'shared'} className={form.visibility === 'shared' ? 'visibility-option visibility-option--active' : 'visibility-option'} onClick={() => updateForm((current) => ({ ...current, visibility: 'shared' }))}><Users /><span><strong>双方可见</strong><small>两个人都能查看和共同编辑</small></span>{form.visibility === 'shared' ? <Check /> : null}</button>
+            <button type="button" aria-pressed={form.visibility === 'private'} disabled={isEditing && form.studentId !== user?.id} className={form.visibility === 'private' ? 'visibility-option visibility-option--active' : 'visibility-option'} onClick={() => { studentSelectionTouched.current = true; updateForm((current) => ({ ...current, visibility: 'private', studentId: isEditing ? current.studentId : (user?.id ?? current.studentId) })) }}><LockKeyhole /><span><strong>仅自己可见</strong><small>{isEditing && form.studentId !== user?.id ? '只有成绩所属人可以转为私密' : '只有当前账号可以查看和维护'}</small></span>{form.visibility === 'private' ? <Check /> : null}</button>
           </div>
           <div className="privacy-hint"><Info size={16} />共享后，对方仍可能截图或下载已看到的内容。</div>
         </section>
         </div>
 
-        <aside className="form-live-summary" aria-labelledby="form-live-summary-title" aria-live="polite" aria-atomic="false">
+        <aside className="form-live-summary" aria-labelledby="form-live-summary-title">
           <header>
             <p className="eyebrow">实时摘要</p>
             <h2 id="form-live-summary-title">保存前检查</h2>
@@ -546,7 +690,13 @@ export function ExamFormPage() {
           </div>
         </aside>
       </div>
-      <div className="form-actions"><Link className="button button--ghost" to={examId ? `/exams/${examId}` : '/exams'}>取消</Link><button className="button button--primary" type="button" disabled={saveMutation.isPending} onClick={() => saveMutation.mutate()}>{saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}{uploadStatus || (saveMutation.isPending ? '保存中…' : '保存考试')}</button></div>
-    </div>
+      <div className="form-actions">
+        <Link className="button button--ghost" to={examId ? `/exams/${examId}` : '/exams'}>取消</Link>
+        <button className="button button--primary" type="submit" disabled={saveMutation.isPending}>
+          {saveMutation.isPending ? <LoaderCircle className="spin" size={17} /> : <Save size={17} />}
+          {uploadStatus || (saveMutation.isPending ? '保存中…' : '保存考试')}
+        </button>
+      </div>
+    </form>
   )
 }

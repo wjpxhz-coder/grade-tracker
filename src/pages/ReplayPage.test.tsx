@@ -290,4 +290,37 @@ describe('ReplayPage', () => {
     expect(overlayOption.yAxis[1].interval).toBe(baseOption.yAxis[1].interval)
     expect(overlayOption.series[0].areaStyle?.origin).toBe('start')
   })
+
+  it('uses safe richText tooltip, calculates rank top percent accurately, and sanitizes invalid metric param', () => {
+    capturedOptions.length = 0
+    vi.mocked(useStudentScope).mockReturnValue({
+      studentId: profile.id,
+      selectedProfile: { ...profile, color_key: 'peach' },
+      setStudentId: vi.fn(),
+    })
+    vi.mocked(useExamData).mockReturnValue({
+      exams: [{ ...exams[0], title: '<img src=x onerror=alert(1)>', rank_value: 1, participant_count: 1000 }],
+      subjectScores: [],
+      isLoading: false,
+      error: null,
+      refetch: vi.fn(),
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/replay?metric=invalid_subject']}>
+        <ReplayPage />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('heading', { name: /小溪的总成绩轨迹/ })).toBeInTheDocument()
+    expect(screen.getByText('前 0.1%')).toBeInTheDocument()
+
+    const baseOption = capturedOptions[capturedOptions.length - 2] as {
+      color: string[]
+      tooltip: { renderMode?: string; formatter?: (raw: unknown) => string }
+    }
+    expect(baseOption.tooltip.renderMode).toBe('richText')
+    expect(baseOption.color[0]).not.toBe(baseOption.color[1])
+    expect(baseOption.tooltip.formatter?.([{ dataIndex: 0 }])).toContain('<img src=x onerror=alert(1)>')
+  })
 })

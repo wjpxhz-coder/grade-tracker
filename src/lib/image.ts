@@ -141,11 +141,22 @@ export function fitImageWithin(
 
 export function replaceImageExtension(
   fileName: string,
-  mimeType: "image/jpeg" | "image/webp",
+  mimeType: "image/jpeg" | "image/webp" | "image/png",
   suffix = "",
 ): string {
   const base = fileName.replace(/\.[^.]+$/, "") || "image";
-  return `${base}${suffix}.${mimeType === "image/webp" ? "webp" : "jpg"}`;
+  const ext = mimeType === "image/webp" ? "webp" : mimeType === "image/png" ? "png" : "jpg";
+  return `${base}${suffix}.${ext}`;
+}
+
+function resolveEncodedMimeType(
+  blob: Blob,
+  fallback: "image/jpeg" | "image/webp",
+): "image/jpeg" | "image/webp" | "image/png" {
+  if (blob.type === "image/webp" || blob.type === "image/jpeg" || blob.type === "image/png") {
+    return blob.type;
+  }
+  return fallback;
 }
 
 export function adaptHeic2Any(converter: Heic2AnyCompatible): HeicConverter {
@@ -396,20 +407,22 @@ export async function optimizeImage(
         settings.thumbnailQuality,
       ),
     ]);
-    const fullName = replaceImageExtension(file.name, settings.outputType);
+    const fullMimeType = resolveEncodedMimeType(fullResult.blob, settings.outputType);
+    const thumbnailMimeType = resolveEncodedMimeType(thumbnailBlob, settings.outputType);
+    const fullName = replaceImageExtension(file.name, fullMimeType);
     const thumbnailName = replaceImageExtension(
       file.name,
-      settings.outputType,
+      thumbnailMimeType,
       "-thumb",
     );
 
     return {
       image: new File([fullResult.blob], fullName, {
-        type: settings.outputType,
+        type: fullMimeType,
         lastModified: Date.now(),
       }),
       thumbnail: new File([thumbnailBlob], thumbnailName, {
-        type: settings.outputType,
+        type: thumbnailMimeType,
         lastModified: Date.now(),
       }),
       originalWidth: original.width,

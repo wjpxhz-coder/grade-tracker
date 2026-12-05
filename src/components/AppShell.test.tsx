@@ -90,4 +90,13 @@ describe('AppShell navigation', () => {
     expect(shell).not.toHaveClass('app-shell--collapsed')
     expect(localStorage.getItem('sidebar_collapsed')).toBe('false')
   })
+
+  it('gives desktop navigation links explicit accessible names', () => {
+    renderShell('/')
+    const desktopNav = screen.getByRole('navigation', { name: '主要导航' })
+    for (const label of ['总览', '考试', '添加', '设置']) {
+      const link = desktopNav.querySelector(`a[aria-label="${label}"]`)
+      expect(link).not.toBeNull()
+    }
+  })
 })

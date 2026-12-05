@@ -1,4 +1,4 @@
-import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings } from 'lucide-react'
+import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sprout } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
@@ -171,7 +171,7 @@ export function AppShell() {
       <aside className="side-nav" aria-label="桌面端侧边栏">
         <div className="side-nav__header">
           <Link className="brand-mark" to="/" aria-label="我们的成绩手账，返回总览">
-            <span>芽</span>
+            <span><Sprout size={20} aria-hidden="true" /></span>
             <div><strong>我们的成绩手账</strong><small>一起看见成长</small></div>
           </Link>
           <button
@@ -191,6 +191,8 @@ export function AppShell() {
               <Link
                 key={to}
                 to={to}
+                aria-label={label}
+                title={label}
                 aria-current={active ? 'page' : undefined}
                 className={`nav-link${active ? ' nav-link--active' : ''}${primary ? ' nav-link--primary' : ''}`}
               >
@@ -218,7 +220,7 @@ export function AppShell() {
         </button>
       )}
 
-      <main id="app-content" className="app-main" tabIndex={-1}>
+      <div className="app-content-col">
         <header className="shell-topbar">
           <div className="shell-topbar__left">
             {isSidebarCollapsed && (
@@ -233,7 +235,7 @@ export function AppShell() {
                 <span>展开侧边栏</span>
               </button>
             )}
-            <Link className="mobile-brand" to="/" aria-label="返回总览"><span>芽</span><strong>成绩手账</strong></Link>
+            <Link className="mobile-brand" to="/" aria-label="返回总览"><span><Sprout size={18} aria-hidden="true" /></span><strong>成绩手账</strong></Link>
             {showScope ? (
               <div className="shell-scope">
                 <span className="shell-scope__label">查看范围</span>
@@ -243,8 +245,10 @@ export function AppShell() {
           </div>
           <div className="shell-topbar__status"><LockKeyhole size={14} aria-hidden="true" /><span>双人私密空间</span></div>
         </header>
-        <Outlet />
-      </main>
+        <main id="app-content" className="app-main" tabIndex={-1}>
+          <Outlet />
+        </main>
+      </div>
 
       <nav className="bottom-nav" aria-label="移动端导航">
         {navItems.map(({ to, label, icon: Icon, primary }) => {

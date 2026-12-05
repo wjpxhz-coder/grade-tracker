@@ -13,7 +13,7 @@ export interface CsvColumn<T> {
   value: (row: T) => CsvCell;
 }
 
-const FORMULA_PREFIX = /^[\t\r ]*[=+\-@]/;
+const FORMULA_PREFIX = /^[\t\r\n ]*[=+\-@]/;
 
 function cellToString(value: CsvCell): string {
   if (value === null || value === undefined) return "";

@@ -12,10 +12,12 @@ import type {
   LoginProfile,
   Profile,
   SpaceMember,
+  SpaceSettings,
   StorageUsage,
   SubjectScore,
 } from '../types/domain'
 import { ATTACHMENT_BUCKET, PROFILE_AVATAR_BUCKET, supabase } from './supabase'
+import { DEFAULT_SUBJECT_FULL_SCORES } from './constants'
 import { adaptHeic2Any, isHeicImage, optimizeImage } from './image'
 import {
   getCachedAvatarUrl,
@@ -94,6 +96,7 @@ export async function signIn(loginEmail: string, password: string): Promise<void
 }
 
 export async function signOut(): Promise<void> {
+  invalidateAvatarCache()
   const { error } = await supabase.auth.signOut()
   if (error) fail('退出登录失败', error)
 }
@@ -178,6 +181,57 @@ export async function getMembership(userId: string): Promise<SpaceMember> {
     .single()
   if (error) fail('账号尚未加入双人空间', error)
   return data as SpaceMember
+}
+
+function normalizeSpaceSettings(row: {
+  id: string
+  name?: string | null
+  default_participant_count?: number | null
+  default_subject_full_scores?: Partial<Record<SubjectCode, unknown>> | null
+}): SpaceSettings {
+  const rawScores = row.default_subject_full_scores ?? {}
+  const normalizedScores = { ...DEFAULT_SUBJECT_FULL_SCORES }
+  for (const subject of Object.keys(DEFAULT_SUBJECT_FULL_SCORES) as SubjectCode[]) {
+    const val = Number(rawScores[subject])
+    if (Number.isFinite(val) && val > 0) normalizedScores[subject] = val
+  }
+  const rawParticipant = row.default_participant_count
+  const participantCount = rawParticipant === null || rawParticipant === undefined
+    ? null
+    : Number.isInteger(Number(rawParticipant)) && Number(rawParticipant) > 0
+      ? Number(rawParticipant)
+      : 1400
+  return {
+    id: row.id,
+    name: row.name?.trim() || '我们的成绩手账',
+    default_participant_count: participantCount,
+    default_subject_full_scores: normalizedScores,
+  }
+}
+
+export async function getSpaceSettings(spaceId: string): Promise<SpaceSettings> {
+  const { data, error } = await supabase
+    .from('spaces')
+    .select('id, name, default_participant_count, default_subject_full_scores')
+    .eq('id', spaceId)
+    .single()
+  if (error) fail('无法读取空间默认配置', error)
+  return normalizeSpaceSettings(data as Parameters<typeof normalizeSpaceSettings>[0])
+}
+
+export async function updateSpaceExamDefaults(
+  spaceId: string,
+  defaultParticipantCount: number | null,
+  defaultSubjectFullScores: Record<SubjectCode, number>,
+): Promise<SpaceSettings> {
+  const { data, error } = await supabase.rpc('update_space_exam_defaults', {
+    p_space_id: spaceId,
+    p_default_participant_count: defaultParticipantCount,
+    p_default_subject_full_scores: defaultSubjectFullScores,
+  })
+  if (error) fail('保存考试默认配置失败', error)
+  const row = Array.isArray(data) ? data[0] : data
+  return normalizeSpaceSettings(row as Parameters<typeof normalizeSpaceSettings>[0])
 }
 
 export async function listProfiles(): Promise<Profile[]> {
@@ -368,7 +422,11 @@ export async function uploadExamImage(options: {
     heicConverter: isHeicImage(options.file) ? await heicConverter() : undefined,
   })
   const objectId = crypto.randomUUID()
-  const extension = converted.image.type === 'image/webp' ? 'webp' : 'jpg'
+  const extension = converted.image.type === 'image/webp'
+    ? 'webp'
+    : converted.image.type === 'image/png'
+      ? 'png'
+      : 'jpg'
   const prefix = `${options.exam.space_id}/${options.exam.id}/${objectId}`
   const storagePath = `${prefix}.${extension}`
   const thumbnailPath = `${prefix}-thumb.${extension}`
@@ -454,6 +512,35 @@ export async function restoreAttachment(attachmentId: string): Promise<void> {
   if (error) fail('恢复图片失败', error)
 }
 
+export async function permanentlyDeleteExam(examId: string): Promise<void> {
+  const { data, error } = await supabase.rpc('permanently_delete_exam', {
+    p_exam_id: examId,
+  })
+  if (error) fail('彻底删除考试失败', error)
+  const paths = [...new Set(((data ?? []) as string[]).filter(Boolean))]
+  if (paths.length) {
+    await supabase.storage.from(ATTACHMENT_BUCKET).remove(paths).catch(() => undefined)
+  }
+}
+
+export async function permanentlyDeleteAttachment(attachmentId: string): Promise<void> {
+  const { data, error } = await supabase.rpc('permanently_delete_attachment', {
+    p_attachment_id: attachmentId,
+  })
+  if (error) fail('彻底删除图片失败', error)
+  const paths = [...new Set(((data ?? []) as string[]).filter(Boolean))]
+  if (paths.length) {
+    await supabase.storage.from(ATTACHMENT_BUCKET).remove(paths).catch(() => undefined)
+  }
+}
+
+export async function permanentlyDeleteNote(noteId: string): Promise<void> {
+  const { error } = await supabase.rpc('permanently_delete_note', {
+    p_note_id: noteId,
+  })
+  if (error) fail('彻底删除心得失败', error)
+}
+
 export async function createAttachmentUrls(attachment: Attachment): Promise<{ full: string; thumbnail: string }> {
   const { data, error } = await supabase.storage
     .from(ATTACHMENT_BUCKET)
@@ -463,6 +550,25 @@ export async function createAttachmentUrls(attachment: Attachment): Promise<{ fu
     full: data?.[0]?.signedUrl ?? '',
     thumbnail: data?.[1]?.signedUrl ?? '',
   }
+}
+
+export async function createBatchAttachmentUrls(
+  attachments: readonly Attachment[],
+): Promise<Record<string, { full: string; thumbnail: string }>> {
+  if (attachments.length === 0) return {}
+  const paths = attachments.flatMap((item) => [item.storage_path, item.thumbnail_path])
+  const { data, error } = await supabase.storage
+    .from(ATTACHMENT_BUCKET)
+    .createSignedUrls(paths, 10 * 60)
+  if (error) fail('批量读取私有图片失败', error)
+  const map: Record<string, { full: string; thumbnail: string }> = {}
+  attachments.forEach((item, index) => {
+    map[item.id] = {
+      full: data?.[index * 2]?.signedUrl ?? '',
+      thumbnail: data?.[index * 2 + 1]?.signedUrl ?? '',
+    }
+  })
+  return map
 }
 
 export async function downloadAttachment(path: string): Promise<Blob> {

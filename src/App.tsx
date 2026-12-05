@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { lazy, Suspense } from 'react'
 import { HashRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { AppShell } from './components/AppShell'
@@ -8,15 +9,16 @@ import { StudentScopeProvider } from './contexts/StudentScopeContext'
 import { ToastProvider } from './contexts/ToastContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { signOut } from './lib/api'
-import { DashboardPage } from './pages/DashboardPage'
-import { ExamDetailPage } from './pages/ExamDetailPage'
-import { ExamFormPage } from './pages/ExamFormPage'
-import { ExamsPage } from './pages/ExamsPage'
-import { LoginPage } from './pages/LoginPage'
-import { NotFoundPage } from './pages/NotFoundPage'
-import { ReplayPage } from './pages/ReplayPage'
-import { SettingsPage } from './pages/SettingsPage'
-import { TrashPage } from './pages/TrashPage'
+
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })))
+const ExamDetailPage = lazy(() => import('./pages/ExamDetailPage').then((m) => ({ default: m.ExamDetailPage })))
+const ExamFormPage = lazy(() => import('./pages/ExamFormPage').then((m) => ({ default: m.ExamFormPage })))
+const ExamsPage = lazy(() => import('./pages/ExamsPage').then((m) => ({ default: m.ExamsPage })))
+const LoginPage = lazy(() => import('./pages/LoginPage').then((m) => ({ default: m.LoginPage })))
+const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })))
+const ReplayPage = lazy(() => import('./pages/ReplayPage').then((m) => ({ default: m.ReplayPage })))
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+const TrashPage = lazy(() => import('./pages/TrashPage').then((m) => ({ default: m.TrashPage })))
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -49,22 +51,24 @@ function ProtectedLayout() {
 
 function AppRoutes() {
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route element={<ProtectedLayout />}>
-        <Route path="replay" element={<ReplayPage />} />
-        <Route element={<AppShell />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="exams" element={<ExamsPage />} />
-          <Route path="exams/new" element={<ExamFormPage />} />
-          <Route path="exams/:examId" element={<ExamDetailPage />} />
-          <Route path="exams/:examId/edit" element={<ExamFormPage />} />
-          <Route path="trash" element={<TrashPage />} />
-          <Route path="settings" element={<SettingsPage />} />
-          <Route path="*" element={<NotFoundPage />} />
+    <Suspense fallback={<LoadingScreen />}>
+      <Routes>
+        <Route path="/login" element={<LoginPage />} />
+        <Route element={<ProtectedLayout />}>
+          <Route path="replay" element={<ReplayPage />} />
+          <Route element={<AppShell />}>
+            <Route index element={<DashboardPage />} />
+            <Route path="exams" element={<ExamsPage />} />
+            <Route path="exams/new" element={<ExamFormPage />} />
+            <Route path="exams/:examId" element={<ExamDetailPage />} />
+            <Route path="exams/:examId/edit" element={<ExamFormPage />} />
+            <Route path="trash" element={<TrashPage />} />
+            <Route path="settings" element={<SettingsPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
         </Route>
-      </Route>
-    </Routes>
+      </Routes>
+    </Suspense>
   )
 }
 
