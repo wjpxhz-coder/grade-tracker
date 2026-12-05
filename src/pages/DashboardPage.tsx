@@ -7,11 +7,11 @@ import {
   TrendingUp,
   Trophy,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ErrorState } from '../components/ErrorState'
-import { LoadingScreen } from '../components/LoadingScreen'
 import { PageHeader } from '../components/PageHeader'
+import { PageSkeleton } from '../components/PageSkeleton'
 import { METRIC_LABELS, TrendCharts } from '../components/TrendCharts'
 import { useAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
@@ -19,8 +19,8 @@ import { useExamData } from '../hooks/useExamData'
 import { getGreeting } from '../lib/greeting'
 import { deriveComparableExamInsights, type ComparableExamInsight } from '../lib/insights'
 import { formatDate, formatScore } from '../lib/format'
-import { deriveTrendPoints, SUBJECT_CODES, type ExamTrendRecord, type TrendMetric, type TrendPoint } from '../lib/score'
-import type { Exam, Profile, SubjectScore } from '../types/domain'
+import { deriveTrendPoints, SUBJECT_CODES, toTrendRecords, type TrendMetric, type TrendPoint } from '../lib/score'
+import type { Exam, Profile } from '../types/domain'
 
 function signed(value: number, suffix: string): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}${suffix}`
@@ -31,29 +31,6 @@ function toneForDelta(value: number | null | undefined): ComparableExamInsight['
   if (value > 0) return 'up'
   if (value < 0) return 'down'
   return 'steady'
-}
-
-function toTrendRecords(exams: Exam[], scores: SubjectScore[]): ExamTrendRecord[] {
-  const byExam = new Map<string, SubjectScore[]>()
-  for (const score of scores) byExam.set(score.exam_id, [...(byExam.get(score.exam_id) ?? []), score])
-  return exams.map((exam) => ({
-    id: exam.id,
-    name: exam.title,
-    examDate: exam.exam_date,
-    kind: exam.kind,
-    primarySubject: exam.primary_subject,
-    score: exam.total_score,
-    maxScore: exam.total_full_score,
-    rank: exam.rank_value,
-    participantCount: exam.participant_count,
-    subjectScores: (byExam.get(exam.id) ?? []).map((score) => ({
-      subject: score.subject,
-      score: score.score,
-      maxScore: score.full_score,
-      rank: score.rank_value,
-      participantCount: score.participant_count,
-    })),
-  }))
 }
 
 function RecentExamRow({
@@ -106,6 +83,7 @@ export function DashboardPage() {
   const { studentId, selectedProfile } = useStudentScope()
   const [metric, setMetric] = useState<TrendMetric>('total')
   const [activeExamId, setActiveExamId] = useState<string>()
+  const autoSwitchedStudentRef = useRef<string>('')
   const { exams, subjectScores, isLoading, error, refetch } = useExamData(studentId)
   const insights = useMemo(
     () => deriveComparableExamInsights(exams, subjectScores),
@@ -115,13 +93,21 @@ export function DashboardPage() {
   const latestInsight = latest ? insights.get(latest.id) : undefined
   const metrics: TrendMetric[] = ['total', ...SUBJECT_CODES]
   const examYears = useMemo(
-    () => new Set(exams.map((exam) => exam.academic_year ?? exam.exam_date.slice(0, 4))).size,
+    () => new Set(exams.map((exam) => exam.academic_year?.trim() || exam.exam_date.slice(0, 4))).size,
     [exams],
   )
+  const trendRecords = useMemo(
+    () => toTrendRecords(exams, subjectScores),
+    [exams, subjectScores],
+  )
   const metricPoints = useMemo(() => {
-    const points = deriveTrendPoints(toTrendRecords(exams, subjectScores), metric)
+    const points = deriveTrendPoints(trendRecords, metric)
     return new Map(points.map((point) => [point.examId, point]))
-  }, [exams, metric, subjectScores])
+  }, [metric, trendRecords])
+  const latestComprehensivePoint = useMemo(() => {
+    if (!latest || latest.kind !== 'comprehensive') return undefined
+    return deriveTrendPoints(trendRecords, 'total').find((point) => point.examId === latest.id)
+  }, [latest, trendRecords])
   const recentMetricExams = useMemo(
     () => exams.filter((exam) => {
       const point = metricPoints.get(exam.id)
@@ -135,17 +121,26 @@ export function DashboardPage() {
   }, [metric, studentId])
 
   useEffect(() => {
-    if (metric !== 'total' || exams.length === 0 || exams.some((exam) => exam.kind === 'comprehensive')) return
+    if (isLoading || exams.length === 0) return
+    if (autoSwitchedStudentRef.current === studentId) return
+    autoSwitchedStudentRef.current = studentId
+    if (metric !== 'total' || exams.some((exam) => exam.kind === 'comprehensive')) return
     const firstSubject = exams.find((exam) => exam.primary_subject)?.primary_subject
     if (firstSubject) setMetric(firstSubject)
-  }, [exams, metric])
+  }, [exams, isLoading, metric, studentId])
 
-  if (isLoading) return <LoadingScreen />
+  if (isLoading) return <PageSkeleton variant="dashboard" label="正在整理成长总览…" />
   if (error) return <ErrorState error={error} onRetry={() => void refetch()} />
 
-  const scoreDelta = latestInsight?.scoreRateDelta
-  const rankPercentileDelta = latestInsight?.rankPercentileDelta
-  const rankDelta = latestInsight?.rankChange
+  const scoreDelta = latest?.kind === 'comprehensive'
+    ? (latestInsight?.scoreRateDelta ?? latestComprehensivePoint?.scoreRateChange)
+    : latestInsight?.scoreRateDelta
+  const rankPercentileDelta = latest?.kind === 'comprehensive'
+    ? (latestInsight?.rankPercentileDelta ?? latestComprehensivePoint?.rankPercentileChange)
+    : latestInsight?.rankPercentileDelta
+  const rankDelta = latest?.kind === 'comprehensive'
+    ? (latestInsight?.rankChange ?? latestComprehensivePoint?.rankChange)
+    : latestInsight?.rankChange
   const rankChangeText = !latest || latest.rank_value === null
     ? '—'
     : rankPercentileDelta !== null && rankPercentileDelta !== undefined
@@ -155,6 +150,9 @@ export function DashboardPage() {
       : rankDelta === 0
         ? '持平'
         : rankDelta > 0 ? `提升 ${rankDelta} 名` : `下降 ${Math.abs(rankDelta)} 名`
+
+  const scoreTone = toneForDelta(scoreDelta)
+  const rankTone = toneForDelta(rankPercentileDelta ?? rankDelta)
 
   return (
     <div className="page dashboard-page">
@@ -170,13 +168,13 @@ export function DashboardPage() {
           <strong>{latest ? formatScore(latest.total_score, latest.total_full_score) : '—'}</strong>
           <small>{latest ? `${latest.title} · ${formatDate(latest.exam_date)}` : '等待第一次记录'}</small>
         </div>
-        <div className={`insight-strip__item change-text--${toneForDelta(scoreDelta)}`}>
+        <div className={`insight-strip__item change-text change-text--${scoreTone}`}>
           <TrendingUp aria-hidden="true" />
           <span>得分率变化</span>
           <strong>{scoreDelta === null || scoreDelta === undefined ? (latestInsight?.comparisonLabel ?? '—') : signed(scoreDelta, ' 个百分点')}</strong>
           <small>{latestInsight?.scoreRate === null || latestInsight?.scoreRate === undefined ? '当前得分率未录入' : `当前 ${latestInsight.scoreRate.toFixed(1)}%`}</small>
         </div>
-        <div className={`insight-strip__item change-text--${toneForDelta(rankPercentileDelta ?? rankDelta)}`}>
+        <div className={`insight-strip__item change-text change-text--${rankTone}`}>
           <Trophy aria-hidden="true" />
           <span>排名变化</span>
           <strong>{rankChangeText}</strong>
@@ -203,7 +201,7 @@ export function DashboardPage() {
                 className="trend-replay-btn"
                 title="动态回放总成绩曲线与成长轨迹"
               >
-                <Play size={13} className="trend-replay-btn__icon" fill="currentColor" />
+                <Play size={13} className="trend-replay-btn__icon" fill="currentColor" aria-hidden="true" />
                 <span>动态回放</span>
               </Link>
               <button
@@ -212,7 +210,8 @@ export function DashboardPage() {
                 onClick={() => {
                   const el = document.getElementById('recent-heading')
                   if (el) {
-                    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+                    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+                    el.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'start' })
                   }
                 }}
                 title="查看数据点与时间轴明细（也可直接点击图表数据点）"

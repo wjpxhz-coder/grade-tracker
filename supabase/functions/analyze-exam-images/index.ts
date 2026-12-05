@@ -14,6 +14,7 @@ const MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 75_000;
 
 const DEFAULT_ALLOWED_ORIGINS = [
+  "https://chengji.kdns.fr",
   "https://wjpxhz-coder.github.io",
   "http://localhost:5173",
   "http://localhost:4173",
@@ -524,27 +525,37 @@ async function providerPost(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
   let response: Response;
+  let text: string;
 
   try {
-    response = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-  } catch {
-    if (controller.signal.aborted) {
-      throw new ProviderError("provider_timeout", null, true);
+    try {
+      response = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+    } catch {
+      if (controller.signal.aborted) {
+        throw new ProviderError("provider_timeout", null, true);
+      }
+      throw new ProviderError("provider_unreachable", null, true);
     }
-    throw new ProviderError("provider_unreachable", null, true);
+
+    try {
+      text = await readLimitedResponse(response);
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new ProviderError("provider_timeout", response.status, true);
+      }
+      throw error;
+    }
   } finally {
     clearTimeout(timeout);
   }
-
-  const text = await readLimitedResponse(response);
   let parsed: unknown = null;
   if (text) {
     try {
@@ -1097,7 +1108,7 @@ Deno.serve(async (request) => {
         }
 
         if (!force) {
-          const { data: cached, error: cacheError } = await adminClient
+          const { data: cached, error: cacheError } = await userClient
             .from(INSIGHTS_TABLE)
             .select("*")
             .eq("sha256", actualHash)
@@ -1179,7 +1190,6 @@ Deno.serve(async (request) => {
         if (
           (error instanceof ProviderError && error.stopBatch) ||
           [
-            "invalid_provider_response",
             "cache_read_failed",
             "summary_save_failed",
             "daily_rate_limited",

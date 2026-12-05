@@ -33,6 +33,7 @@ export function applyTheme(preference: ThemePreference, prefersDark = systemPref
   document.documentElement.dataset.theme = resolved
   document.documentElement.style.colorScheme = resolved
   document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')?.setAttribute('content', resolved === 'dark' ? '#111713' : '#f6f5f0')
+  document.querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-status-bar-style"]')?.setAttribute('content', resolved === 'dark' ? 'black-translucent' : 'default')
   return resolved
 }
 

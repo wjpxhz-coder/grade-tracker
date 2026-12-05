@@ -1,20 +1,34 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { ArrowLeft, CalendarDays, Edit3, History, ImagePlus, LoaderCircle, LockKeyhole, MessageSquarePlus, RotateCcw, Trash2, Upload, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
+import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { AiImageAnalysisPanel } from '../components/AiImageAnalysisPanel'
 import { AttachmentTile } from '../components/AttachmentTile'
+import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ErrorState } from '../components/ErrorState'
-import { LoadingScreen } from '../components/LoadingScreen'
+import { PageSkeleton } from '../components/PageSkeleton'
 import { ProfileAvatar } from '../components/ProfileAvatar'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
-import { addNote, deleteNote, getExamDetails, listExams, listSubjectScores, restoreExam, softDeleteAttachment, softDeleteExam, updateNote, uploadExamImage } from '../lib/api'
+import {
+  addNote,
+  createBatchAttachmentUrls,
+  deleteNote,
+  getExamDetails,
+  listExams,
+  listSubjectScores,
+  restoreExam,
+  softDeleteAttachment,
+  softDeleteExam,
+  updateNote,
+  uploadExamImage,
+} from '../lib/api'
 import { ATTACHMENT_CATEGORY_LABELS, SUBJECT_LABELS } from '../lib/constants'
 import { formatDate, formatDateTime, formatScore } from '../lib/format'
 import { deriveComparableExamInsights, type ComparableExamInsight } from '../lib/insights'
 import { calculateRankPercentile, calculateScoreRate, type SubjectCode } from '../lib/score'
-import type { AttachmentCategory, AuditEvent, ExamNote, Profile } from '../types/domain'
+import type { Attachment, AttachmentCategory, AuditEvent, ExamNote, Profile } from '../types/domain'
 
 const AUDIT_FIELD_LABELS: Record<string, string> = {
   title: '名称', exam_date: '日期', kind: '类型', primary_subject: '科目',
@@ -120,7 +134,7 @@ export function AuditDrawer({ open, onClose, events, profileMap, returnFocusRef 
 
   if (!open) return null
 
-  return (
+  const drawer = (
     <div className="audit-drawer-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
       <aside
         ref={drawerRef}
@@ -157,7 +171,14 @@ export function AuditDrawer({ open, onClose, events, profileMap, returnFocusRef 
       </aside>
     </div>
   )
+
+  return typeof document !== 'undefined' ? createPortal(drawer, document.body) : drawer
 }
+
+type ConfirmAction =
+  | { type: 'exam' }
+  | { type: 'attachment'; attachment: Attachment }
+  | { type: 'note'; noteId: string }
 
 export function ExamDetailPage() {
   const { examId } = useParams()
@@ -172,6 +193,8 @@ export function ExamDetailPage() {
   const [attachmentSubject, setAttachmentSubject] = useState<SubjectCode | ''>('')
   const [uploadStatus, setUploadStatus] = useState('')
   const [auditOpen, setAuditOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null)
+  const [confirmBusy, setConfirmBusy] = useState(false)
   const auditButtonRef = useRef<HTMLButtonElement>(null)
   const closeAudit = useCallback(() => setAuditOpen(false), [])
   const query = useQuery({ queryKey: ['exam', examId], queryFn: () => getExamDetails(examId!), enabled: Boolean(examId) })
@@ -186,6 +209,13 @@ export function ExamDetailPage() {
     queryKey: ['subject-scores', ...historyExamIds],
     queryFn: () => listSubjectScores(historyExamIds),
     enabled: historyQuery.isSuccess,
+  })
+  const attachmentKey = exam?.attachments.map((item) => item.id).join(',') ?? ''
+  const batchUrlsQuery = useQuery({
+    queryKey: ['attachment-urls', exam?.id, attachmentKey],
+    queryFn: () => createBatchAttachmentUrls(exam!.attachments),
+    enabled: Boolean(exam && exam.attachments.length > 0),
+    staleTime: 8 * 60 * 1000,
   })
   const comparableInsight = useMemo(() => {
     if (!exam || !historyQuery.data || !historyScoresQuery.data) return undefined
@@ -204,6 +234,8 @@ export function ExamDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['exams'] }),
       queryClient.invalidateQueries({ queryKey: ['subject-scores'] }),
       queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
+      queryClient.invalidateQueries({ queryKey: ['attachments', 'trash'] }),
+      queryClient.invalidateQueries({ queryKey: ['notes', 'trash'] }),
     ])
   }
 
@@ -219,7 +251,11 @@ export function ExamDetailPage() {
 
   const deleteMutation = useMutation({
     mutationFn: () => softDeleteExam(exam!),
-    onSuccess: async () => { await invalidate(); showToast('已移入回收站，可在 30 天内恢复', 'success'); void navigate('/trash') },
+    onSuccess: async () => {
+      await invalidate()
+      showToast('已移入回收站，可在 30 天内恢复', 'success')
+      void navigate('/trash')
+    },
     onError: (error) => showToast(error.message, 'error'),
   })
   const restoreMutation = useMutation({
@@ -231,6 +267,7 @@ export function ExamDetailPage() {
   async function handleFiles(files: FileList | null) {
     if (!files?.length || !exam || !user) return
     const array = [...files]
+    const nextOrderBase = Math.max(-1, ...exam.attachments.map((item) => item.page_order)) + 1
     let successCount = 0
     try {
       for (let index = 0; index < array.length; index += 1) {
@@ -241,7 +278,7 @@ export function ExamDetailPage() {
           uploaderId: user.id,
           category,
           subject: exam.kind === 'single_subject' ? exam.primary_subject : (attachmentSubject || null),
-          pageOrder: exam.attachments.length + index,
+          pageOrder: nextOrderBase + index,
         })
         successCount += 1
       }
@@ -256,17 +293,86 @@ export function ExamDetailPage() {
     }
   }
 
-  if (query.isLoading) return <LoadingScreen label="正在翻开这次考试…" />
+  async function handleConfirm() {
+    if (!confirmAction) return
+    setConfirmBusy(true)
+    try {
+      if (confirmAction.type === 'exam') {
+        await deleteMutation.mutateAsync()
+      } else if (confirmAction.type === 'attachment' && user) {
+        await softDeleteAttachment(confirmAction.attachment, user.id)
+        await invalidate()
+        showToast('图片已移入回收站', 'success')
+      } else if (confirmAction.type === 'note') {
+        await deleteNote(confirmAction.noteId)
+        if (editingNote?.id === confirmAction.noteId) setEditingNote(null)
+        await invalidate()
+        showToast('心得已移入回收站', 'success')
+      }
+      setConfirmAction(null)
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '操作失败', 'error')
+    } finally {
+      setConfirmBusy(false)
+    }
+  }
+
+  if (query.isLoading) return <PageSkeleton variant="detail" label="正在翻开这次考试…" />
   if (query.error || !exam) return <ErrorState error={query.error ?? new Error('没有找到这场考试')} onRetry={() => void query.refetch()} />
+
+  const confirmCopy = confirmAction?.type === 'exam'
+    ? {
+        title: '将这场考试移入回收站？',
+        description: '移入后可在 30 天内前往回收站恢复，到期后连同图片永久清除。',
+        confirmLabel: '移入回收站',
+      }
+    : confirmAction?.type === 'attachment'
+      ? {
+          title: '删除这张图片？',
+          description: '图片会在回收站保留 30 天，期间可随时恢复。',
+          confirmLabel: '删除图片',
+        }
+      : {
+          title: '删除这条心得？',
+          description: '心得会在回收站保留 30 天，期间可随时恢复。',
+          confirmLabel: '删除心得',
+        }
 
   return (
     <div className="page detail-page">
       <header className="detail-header">
         <Link to="/exams" className="icon-button" aria-label="返回考试列表"><ArrowLeft /></Link>
-        <div className="detail-header__main"><div className="detail-header__badges"><span>{exam.kind === 'comprehensive' ? '综合考试' : '单科测验'}</span>{exam.visibility === 'private' ? <span><LockKeyhole size={13} />仅自己可见</span> : <span><Users size={13} />双方可见</span>}{exam.deleted_at ? <span className="badge-danger">回收站</span> : null}</div><h1>{exam.title}</h1><p><CalendarDays size={15} />{formatDate(exam.exam_date)} · {owner?.display_name ?? '成员'}的成绩{exam.category ? ` · ${exam.category}` : ''}</p></div>
+        <div className="detail-header__main">
+          <div className="detail-header__badges">
+            <span>{exam.kind === 'comprehensive' ? '综合考试' : '单科测验'}</span>
+            {exam.visibility === 'private' ? <span><LockKeyhole size={13} />仅自己可见</span> : <span><Users size={13} />双方可见</span>}
+            {exam.deleted_at ? <span className="badge-danger">回收站</span> : null}
+          </div>
+          <h1>{exam.title}</h1>
+          <p><CalendarDays size={15} />{formatDate(exam.exam_date)} · {owner?.display_name ?? '成员'}的成绩{exam.category ? ` · ${exam.category}` : ''}</p>
+        </div>
         <div className="detail-header__actions">
-          <button ref={auditButtonRef} className="button button--ghost" type="button" onClick={() => setAuditOpen(true)} aria-haspopup="dialog"><History size={16} />活动记录{exam.audit_events.length ? <span className="button__count">{exam.audit_events.length}</span> : null}</button>
-          {exam.deleted_at ? <button className="button button--primary" type="button" onClick={() => restoreMutation.mutate()} disabled={restoreMutation.isPending}><RotateCcw size={16} />恢复</button> : <><Link className="button button--secondary" to={`/exams/${exam.id}/edit`}><Edit3 size={16} />共同编辑</Link><button className="icon-button icon-button--danger" type="button" onClick={() => { if (window.confirm('移入回收站后，30 天内可以恢复。确定继续吗？')) deleteMutation.mutate() }} aria-label="移入回收站"><Trash2 /></button></>}
+          <button ref={auditButtonRef} className="button button--ghost" type="button" onClick={() => setAuditOpen(true)} aria-haspopup="dialog">
+            <History size={16} />活动记录{exam.audit_events.length ? <span className="button__count">{exam.audit_events.length}</span> : null}
+          </button>
+          {exam.deleted_at ? (
+            <button className="button button--primary" type="button" onClick={() => restoreMutation.mutate()} disabled={restoreMutation.isPending}>
+              <RotateCcw size={16} />恢复
+            </button>
+          ) : (
+            <>
+              <Link className="button button--secondary" to={`/exams/${exam.id}/edit`}><Edit3 size={16} />共同编辑</Link>
+              <button
+                className="icon-button icon-button--danger"
+                type="button"
+                disabled={deleteMutation.isPending || confirmBusy}
+                onClick={() => setConfirmAction({ type: 'exam' })}
+                aria-label="移入回收站"
+              >
+                <Trash2 />
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -295,55 +401,147 @@ export function ExamDetailPage() {
         </div>
       </section>
 
-      <div className="detail-columns">
-        <div className="detail-primary">
-          <section className="panel detail-section">
-            <div className="section-heading"><div><p className="eyebrow">分科成绩</p><h2>六科明细</h2></div></div>
-            {exam.subject_scores.length ? (
-              <div className="subject-performance-list">
-                {exam.subject_scores.map((item) => {
-                  const itemRate = calculateScoreRate(item.score, item.full_score)
-                  return (
-                    <div className="subject-performance" key={item.id}>
-                      <div className="subject-performance__heading">
-                        <strong>{SUBJECT_LABELS[item.subject]}</strong>
-                        <span>得分 {formatScore(item.score, item.full_score)}</span>
-                      </div>
-                      <div className="subject-performance__meta">
-                        <span>{itemRate === null ? '得分率未计算' : `得分率 ${itemRate.toFixed(1)}%`}</span>
-                        <span>{item.rank_value === null ? '排名未录入' : `排名 第 ${item.rank_value} 名`}</span>
-                        {item.participant_count === null ? null : <span>参考 {item.participant_count} 人</span>}
-                      </div>
-                      {itemRate === null ? (
-                        <p className="subject-performance__missing">缺少有效得分或满分，未显示比例。</p>
-                      ) : (
-                        <div className="subject-performance__track" role="progressbar" aria-label={`${SUBJECT_LABELS[item.subject]}得分率`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(Math.min(100, Math.max(0, itemRate)).toFixed(1))}>
-                          <span style={{ width: `${Math.min(100, Math.max(0, itemRate))}%` }} />
-                        </div>
-                      )}
+      <div className="detail-primary">
+        <section className="panel detail-section">
+          <div className="section-heading"><div><p className="eyebrow">分科成绩</p><h2>六科明细</h2></div></div>
+          {exam.subject_scores.length ? (
+            <div className="subject-performance-list">
+              {exam.subject_scores.map((item) => {
+                const itemRate = calculateScoreRate(item.score, item.full_score)
+                return (
+                  <div className="subject-performance" key={item.id}>
+                    <div className="subject-performance__heading">
+                      <strong>{SUBJECT_LABELS[item.subject]}</strong>
+                      <span>得分 {formatScore(item.score, item.full_score)}</span>
                     </div>
-                  )
-                })}
+                    <div className="subject-performance__meta">
+                      <span>{itemRate === null ? '得分率未计算' : `得分率 ${itemRate.toFixed(1)}%`}</span>
+                      <span>{item.rank_value === null ? '排名未录入' : `排名 第 ${item.rank_value} 名`}</span>
+                      {item.participant_count === null ? null : <span>参考 {item.participant_count} 人</span>}
+                    </div>
+                    {itemRate === null ? (
+                      <p className="subject-performance__missing">缺少有效得分或满分，未显示比例。</p>
+                    ) : (
+                      <div className="subject-performance__track" role="progressbar" aria-label={`${SUBJECT_LABELS[item.subject]}得分率`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Number(Math.min(100, Math.max(0, itemRate)).toFixed(1))}>
+                        <span style={{ width: `${Math.min(100, Math.max(0, itemRate))}%` }} />
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          ) : <p className="muted-copy">这次考试没有录入分科成绩。</p>}
+        </section>
+
+        <section className="panel detail-section">
+          <div className="section-heading">
+            <div><p className="eyebrow">试卷与答题卡</p><h2>图片资料</h2></div>
+            {canEdit ? (
+              <div className="upload-actions">
+                {exam.kind === 'comprehensive' ? (
+                  <select aria-label="图片所属科目" value={attachmentSubject} onChange={(event) => setAttachmentSubject(event.target.value as SubjectCode | '')}>
+                    <option value="">不指定科目</option>
+                    {Object.entries(SUBJECT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                  </select>
+                ) : null}
+                <select aria-label="图片类别" value={category} onChange={(event) => setCategory(event.target.value as AttachmentCategory)}>
+                  {Object.entries(ATTACHMENT_CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                </select>
+                <button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()} disabled={Boolean(uploadStatus)}>
+                  {uploadStatus ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />}{uploadStatus || '上传图片'}
+                </button>
+                <input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp,image/heic,image/heif,.jpg,.jpeg,.png,.webp,.heic,.heif" multiple onChange={(event) => void handleFiles(event.target.files)} />
               </div>
-            ) : <p className="muted-copy">这次考试没有录入分科成绩。</p>}
-          </section>
+            ) : null}
+          </div>
+          {exam.attachments.length ? (
+            <div className="attachment-grid">
+              {exam.attachments.map((attachment) => (
+                <AttachmentTile
+                  key={attachment.id}
+                  attachment={attachment}
+                  canEdit={canEdit}
+                  signedUrls={batchUrlsQuery.data?.[attachment.id]}
+                  useBatchUrls
+                  batchError={batchUrlsQuery.isError}
+                  onRefreshUrls={() => void batchUrlsQuery.refetch()}
+                  onDelete={() => setConfirmAction({ type: 'attachment', attachment })}
+                />
+              ))}
+            </div>
+          ) : (
+            <div className="empty-inline">
+              <ImagePlus size={26} />
+              <div><strong>还没有图片</strong><p>上传前会自动压缩、纠正方向并移除 EXIF 信息。</p></div>
+              {canEdit ? <button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()}>选择图片</button> : null}
+            </div>
+          )}
+        </section>
 
-          <section className="panel detail-section">
-            <div className="section-heading"><div><p className="eyebrow">试卷与答题卡</p><h2>图片资料</h2></div>{canEdit ? <div className="upload-actions">{exam.kind === 'comprehensive' ? <select aria-label="图片所属科目" value={attachmentSubject} onChange={(event) => setAttachmentSubject(event.target.value as SubjectCode | '')}><option value="">不指定科目</option>{Object.entries(SUBJECT_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select> : null}<select aria-label="图片类别" value={category} onChange={(event) => setCategory(event.target.value as AttachmentCategory)}>{Object.entries(ATTACHMENT_CATEGORY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()} disabled={Boolean(uploadStatus)}>{uploadStatus ? <LoaderCircle className="spin" size={16} /> : <Upload size={16} />}{uploadStatus || '上传图片'}</button><input ref={fileInput} hidden type="file" accept="image/jpeg,image/png,image/webp,.heic,.heif" multiple onChange={(event) => void handleFiles(event.target.files)} /></div> : null}</div>
-            {exam.attachments.length ? <div className="attachment-grid">{exam.attachments.map((attachment) => <AttachmentTile key={attachment.id} attachment={attachment} canEdit={canEdit} onDelete={() => { if (window.confirm('这张图片将随记录保留 30 天后永久删除。')) void softDeleteAttachment(attachment, user!.id).then(invalidate).then(() => showToast('图片已移入回收状态', 'success')).catch((error: Error) => showToast(error.message, 'error')) }} />)}</div> : <div className="empty-inline"><ImagePlus size={26} /><div><strong>还没有图片</strong><p>上传前会自动压缩、纠正方向并移除 EXIF 信息。</p></div>{canEdit ? <button className="button button--secondary" type="button" onClick={() => fileInput.current?.click()}>选择图片</button> : null}</div>}
-          </section>
+        <AiImageAnalysisPanel key={exam.id} examId={exam.id} attachments={exam.attachments} canAnalyze={canEdit} />
 
-          <AiImageAnalysisPanel examId={exam.id} attachments={exam.attachments} canAnalyze={canEdit} />
-
-          <section className="panel detail-section">
-            <div className="section-heading"><div><p className="eyebrow">心得时间线</p><h2>当时怎么想</h2></div></div>
-            {canEdit ? <div className="note-composer"><ProfileAvatar profile={profileMap.get(user!.id)} /><div><textarea value={editingNote?.content ?? newNote} onChange={(event) => editingNote ? setEditingNote({ ...editingNote, content: event.target.value }) : setNewNote(event.target.value)} placeholder="做得好的、失误原因、下一步行动……" maxLength={4000} /><div><small>{(editingNote?.content ?? newNote).length} / 4000</small>{editingNote ? <button type="button" className="button button--ghost" onClick={() => setEditingNote(null)}>取消编辑</button> : null}<button className="button button--primary" type="button" onClick={() => noteMutation.mutate()} disabled={noteMutation.isPending}><MessageSquarePlus size={16} />{editingNote ? '保存修改' : '添加心得'}</button></div></div></div> : null}
-            {exam.exam_notes.length ? <div className="notes-timeline">{exam.exam_notes.map((note) => { const author = profileMap.get(note.author_id); const mine = note.author_id === user?.id; return <article key={note.id}><ProfileAvatar profile={author} /><div><header><strong>{author?.display_name ?? '成员'}</strong><time>{formatDateTime(note.created_at)}{note.updated_at !== note.created_at ? ' · 已编辑' : ''}</time></header><p>{note.content}</p>{mine && canEdit ? <footer><button type="button" onClick={() => setEditingNote(note)}>编辑</button><button type="button" onClick={() => { if (window.confirm('确定删除这条心得吗？')) void deleteNote(note.id).then(invalidate).catch((error: Error) => showToast(error.message, 'error')) }}>删除</button></footer> : null}</div></article> })}</div> : <p className="muted-copy">还没有心得。写下此刻的判断，未来回看会更有意义。</p>}
-          </section>
-        </div>
-
+        <section className="panel detail-section">
+          <div className="section-heading"><div><p className="eyebrow">心得时间线</p><h2>当时怎么想</h2></div></div>
+          {canEdit ? (
+            <div className="note-composer">
+              <ProfileAvatar profile={profileMap.get(user!.id)} />
+              <div>
+                <textarea
+                  aria-label="写下考试心得"
+                  value={editingNote?.content ?? newNote}
+                  onChange={(event) => editingNote ? setEditingNote({ ...editingNote, content: event.target.value }) : setNewNote(event.target.value)}
+                  placeholder="做得好的、失误原因、下一步行动……"
+                  maxLength={4000}
+                />
+                <div>
+                  <small>{(editingNote?.content ?? newNote).length} / 4000</small>
+                  {editingNote ? <button type="button" className="button button--ghost" onClick={() => setEditingNote(null)}>取消编辑</button> : null}
+                  <button className="button button--primary" type="button" onClick={() => noteMutation.mutate()} disabled={noteMutation.isPending}>
+                    <MessageSquarePlus size={16} />{editingNote ? '保存修改' : '添加心得'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+          {exam.exam_notes.length ? (
+            <div className="notes-timeline">
+              {exam.exam_notes.map((note) => {
+                const author = profileMap.get(note.author_id)
+                const mine = note.author_id === user?.id
+                return (
+                  <article key={note.id}>
+                    <ProfileAvatar profile={author} />
+                    <div>
+                      <header>
+                        <strong>{author?.display_name ?? '成员'}</strong>
+                        <time>{formatDateTime(note.created_at)}{note.updated_at !== note.created_at ? ' · 已编辑' : ''}</time>
+                      </header>
+                      <p>{note.content}</p>
+                      {mine && canEdit ? (
+                        <footer>
+                          <button type="button" onClick={() => setEditingNote(note)}>编辑</button>
+                          <button type="button" onClick={() => setConfirmAction({ type: 'note', noteId: note.id })}>删除</button>
+                        </footer>
+                      ) : null}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          ) : <p className="muted-copy">还没有心得。写下此刻的判断，未来回看会更有意义。</p>}
+        </section>
       </div>
+
       <AuditDrawer open={auditOpen} onClose={closeAudit} events={exam.audit_events} profileMap={profileMap} returnFocusRef={auditButtonRef} />
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmCopy.title}
+        description={confirmCopy.description}
+        confirmLabel={confirmCopy.confirmLabel}
+        busy={confirmBusy}
+        onCancel={() => { if (!confirmBusy) setConfirmAction(null) }}
+        onConfirm={() => void handleConfirm()}
+      />
     </div>
   )
 }

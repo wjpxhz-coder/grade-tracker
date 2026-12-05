@@ -13,8 +13,8 @@ import {
 import { useMemo } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ErrorState } from '../components/ErrorState'
-import { LoadingScreen } from '../components/LoadingScreen'
 import { PageHeader } from '../components/PageHeader'
+import { PageSkeleton } from '../components/PageSkeleton'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { useExamData } from '../hooks/useExamData'
 import { SUBJECT_LABELS } from '../lib/constants'
@@ -57,8 +57,8 @@ function scoreChangeText(insight: ComparableExamInsight | undefined): string {
   return `较上次${value > 0 ? '提升' : '下降'} ${Math.abs(value).toFixed(1)} 个百分点`
 }
 
-function rankChangeText(insight: ComparableExamInsight | undefined, exam: Exam): string {
-  if (exam.rank_value === null) return '排名未录入'
+function rankChangeText(insight: ComparableExamInsight | undefined, rankValue: number | null): string {
+  if (rankValue === null) return '排名未录入'
   const percentileDelta = insight?.rankPercentileDelta
   if (percentileDelta !== null && percentileDelta !== undefined) {
     if (percentileDelta === 0) return '排名百分位持平'
@@ -92,6 +92,24 @@ export function ExamsPage() {
     () => deriveComparableExamInsights(data.exams, data.subjectScores),
     [data.exams, data.subjectScores],
   )
+  const fallbackRankByExam = useMemo(() => {
+    const map = new Map<string, number | null>()
+    for (const exam of data.exams) {
+      if (exam.rank_value !== null) {
+        map.set(exam.id, exam.rank_value)
+        continue
+      }
+      if (exam.kind === 'single_subject' && exam.primary_subject) {
+        const matched = data.subjectScores.find(
+          (item) => item.exam_id === exam.id && item.subject === exam.primary_subject,
+        )
+        map.set(exam.id, matched?.rank_value ?? null)
+      } else {
+        map.set(exam.id, null)
+      }
+    }
+    return map
+  }, [data.exams, data.subjectScores])
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase('zh-CN')
@@ -137,7 +155,7 @@ export function ExamsPage() {
     setSearchParams(next, { replace: true })
   }
 
-  if (data.isLoading) return <LoadingScreen />
+  if (data.isLoading) return <PageSkeleton variant="exams" label="正在整理考试档案…" />
   if (data.error) return <ErrorState error={data.error} onRetry={() => void data.refetch()} />
 
   return (
@@ -208,6 +226,7 @@ export function ExamsPage() {
                       {group.exams.map((exam) => {
                         const insight = insights.get(exam.id)
                         const scoreTone = changeTone(insight?.scoreRateDelta)
+                        const displayRank = fallbackRankByExam.get(exam.id) ?? exam.rank_value
                         return (
                           <tr key={exam.id}>
                             <td data-label="日期"><time dateTime={exam.exam_date}>{formatDate(exam.exam_date)}</time></td>
@@ -233,8 +252,8 @@ export function ExamsPage() {
                               </span>
                             </td>
                             <td data-label="排名" className="exam-table__rank">
-                              <strong>{exam.rank_value === null ? '—' : `第 ${exam.rank_value} 名`}</strong>
-                              <small>{rankChangeText(insight, exam)}</small>
+                              <strong>{displayRank === null ? '—' : `第 ${displayRank} 名`}</strong>
+                              <small>{rankChangeText(insight, displayRank)}</small>
                             </td>
                             <td data-label="可见性">
                               <span className="visibility-cue">

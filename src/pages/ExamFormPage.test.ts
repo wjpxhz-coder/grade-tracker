@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { buildSubjectScoreInputs, deriveExamFormSummary, emptySubjects, initialForm, validateExamForm, type FormState } from './ExamFormPage'
+import {
+  buildSubjectScoreInputs,
+  computeScoredSubjectSummary,
+  deriveExamFormSummary,
+  emptySubjects,
+  initialForm,
+  validateExamForm,
+  type FormState,
+} from './ExamFormPage'
 
 function form(overrides: Partial<FormState> = {}): FormState {
   return {
@@ -97,5 +105,35 @@ describe('exam form contract', () => {
     expect(summary.sections.find((section) => section.id === 'basics')?.status).toBe('needs-attention')
     expect(summary.sections.find((section) => section.id === 'subjects')?.status).toBe('needs-attention')
     expect(summary.missingFields).toEqual(['考试名称', '数学满分'])
+  })
+
+  it('does not emit untouched default subject rows and keeps blank sections optional', () => {
+    const blank = initialForm('user-1')
+    expect(buildSubjectScoreInputs(blank)).toEqual([])
+    const summary = deriveExamFormSummary(blank, 0, 'user-1')
+    expect(summary.sections.find((s) => s.id === 'results')?.status).toBe('optional')
+    expect(summary.sections.find((s) => s.id === 'subjects')?.status).toBe('optional')
+  })
+
+  it('sums full scores only for subjects with entered scores', () => {
+    const subjects = emptySubjects()
+    subjects.chinese.score = '120'
+    subjects.math.score = '130'
+    subjects.english.score = '130'
+    const summary = computeScoredSubjectSummary(subjects)
+    expect(summary.scoredSubjectCount).toBe(3)
+    expect(summary.subjectSum).toBe(380)
+    expect(summary.subjectFullSum).toBe(450)
+  })
+
+  it('supports custom space exam defaults for participant count and subject full scores', () => {
+    const custom = initialForm('user-1', {
+      participantCount: 880,
+      subjectFullScores: { chinese: 120, math: 120, english: 120, biology: 100, chemistry: 100, physics: 100 },
+    })
+    expect(custom.participantCount).toBe('880')
+    expect(custom.totalFullScore).toBe('660')
+    expect(custom.subjects.math.fullScore).toBe('120')
+    expect(custom.subjects.math.participantCount).toBe('880')
   })
 })

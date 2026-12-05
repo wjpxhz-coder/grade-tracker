@@ -18,6 +18,7 @@ import {
   SkipBack,
   SkipForward,
   Sparkles,
+  Sprout,
   TrendingUp,
   Trophy,
 } from 'lucide-react'
@@ -33,46 +34,39 @@ import { computeRankAxisBounds, computeScoreAxisBounds } from '../lib/chartAxis'
 import { formatDate, formatScore } from '../lib/format'
 import { unwrapDefaultExport } from '../lib/module'
 import {
+  calculateTopPercent,
   defaultScoreDisplayMode,
   deriveTrendPoints,
   SUBJECT_CODES,
-  type ExamTrendRecord,
+  toTrendRecords,
   type ScoreDisplayMode,
   type SubjectCode,
   type TrendMetric,
   type TrendPoint,
 } from '../lib/score'
-import type { Exam, SubjectScore } from '../types/domain'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, AriaComponent, CanvasRenderer])
 
 const ReactEChartsCore = unwrapDefaultExport<typeof ReactEChartsCoreImport>(ReactEChartsCoreImport)
+const VALID_METRICS = new Set<TrendMetric>(['total', ...SUBJECT_CODES])
+
+function parseMetricParam(raw: string | null): TrendMetric {
+  return raw && VALID_METRICS.has(raw as TrendMetric) ? (raw as TrendMetric) : 'total'
+}
 
 function signed(value: number, suffix: string): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}${suffix}`
 }
 
-function toTrendRecords(exams: Exam[], scores: SubjectScore[]): ExamTrendRecord[] {
-  const byExam = new Map<string, SubjectScore[]>()
-  for (const score of scores) byExam.set(score.exam_id, [...(byExam.get(score.exam_id) ?? []), score])
-  return exams.map((exam) => ({
-    id: exam.id,
-    name: exam.title,
-    examDate: exam.exam_date,
-    kind: exam.kind,
-    primarySubject: exam.primary_subject,
-    score: exam.total_score,
-    maxScore: exam.total_full_score,
-    rank: exam.rank_value,
-    participantCount: exam.participant_count,
-    subjectScores: (byExam.get(exam.id) ?? []).map((item) => ({
-      subject: item.subject,
-      score: item.score,
-      maxScore: item.full_score,
-      rank: item.rank_value,
-      participantCount: item.participant_count,
-    })),
-  }))
+function clipRevealForProgress(progressValue: number, maxIndex: number): string {
+  const progressRatio = maxIndex > 0 ? Math.min(1, Math.max(0, progressValue / maxIndex)) : 1
+  return `calc(52px + ${progressRatio} * (100% - 76px))`
+}
+
+function percentForProgress(progressValue: number, pointsLength: number): string {
+  if (pointsLength <= 1) return '100%'
+  const ratio = Math.min(1, Math.max(0, progressValue / (pointsLength - 1)))
+  return `${ratio * 100}%`
 }
 
 export function ReplayPage() {
@@ -81,11 +75,17 @@ export function ReplayPage() {
   const { resolvedTheme } = useTheme()
   const { exams, subjectScores, isLoading, error, refetch } = useExamData(studentId)
 
-  const initialMetric = (searchParams.get('metric') as TrendMetric) || 'total'
-  const [metric, setMetric] = useState<TrendMetric>(initialMetric)
+  const prefersReducedMotion = useMemo(
+    () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+    [],
+  )
+
+  const urlMetric = parseMetricParam(searchParams.get('metric'))
+  const [metric, setMetric] = useState<TrendMetric>(urlMetric)
   const [currentIndex, setCurrentIndex] = useState<number>(0)
-  const [progress, setProgress] = useState<number>(0)
-  const [isPlaying, setIsPlaying] = useState<boolean>(true)
+  const [isPlaying, setIsPlaying] = useState<boolean>(() => !prefersReducedMotion)
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1)
   const [isLoop, setIsLoop] = useState<boolean>(false)
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false)
@@ -96,6 +96,14 @@ export function ReplayPage() {
   })
 
   const trackRef = useRef<HTMLDivElement>(null)
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const fillRef = useRef<HTMLDivElement>(null)
+  const thumbRef = useRef<HTMLDivElement>(null)
+  const progressRef = useRef<number>(0)
+
+  useEffect(() => {
+    setMetric(urlMetric)
+  }, [urlMetric])
 
   useEffect(() => {
     const handleFsChange = () => {
@@ -174,13 +182,19 @@ export function ReplayPage() {
 
   const metrics: TrendMetric[] = ['total', ...SUBJECT_CODES]
 
-  const chartTheme = resolvedTheme === 'dark'
-    ? { muted: '#aeb9b1', line: '#3d4942', split: '#232e27', tooltip: 'rgba(23,30,26,.98)', ink: '#eef3ef' }
-    : { muted: '#58655d', line: '#cbd3cc', split: '#eef2ed', tooltip: 'rgba(255,254,251,.98)', ink: '#17231d' }
+  const chartTheme = useMemo(() => (
+    resolvedTheme === 'dark'
+      ? { muted: '#aeb9b1', line: '#3d4942', split: '#232e27', tooltip: 'rgba(23,30,26,.98)', ink: '#eef3ef' }
+      : { muted: '#58655d', line: '#cbd3cc', split: '#eef2ed', tooltip: 'rgba(255,254,251,.98)', ink: '#17231d' }
+  ), [resolvedTheme])
 
-  const accentColor = selectedProfile?.color_key === 'peach'
-    ? (resolvedTheme === 'dark' ? '#e19b7d' : '#a65f46')
-    : (resolvedTheme === 'dark' ? '#82af97' : '#3f6e5a')
+  const isPeach = selectedProfile?.color_key === 'peach'
+  const accentColor = isPeach
+    ? (resolvedTheme === 'dark' ? '#e19b7d' : '#a65b41')
+    : (resolvedTheme === 'dark' ? '#82af97' : '#3b6a56')
+  const rankColor = isPeach
+    ? (resolvedTheme === 'dark' ? '#89b5d9' : '#3f6382')
+    : (resolvedTheme === 'dark' ? '#e19b7d' : '#a65b41')
 
   const points = useMemo(
     () => deriveTrendPoints(toTrendRecords(exams, subjectScores), metric),
@@ -194,21 +208,49 @@ export function ReplayPage() {
     setDisplayMode(suggestedMode)
   }, [suggestedMode, metric])
 
+  const applyVisualProgress = useCallback((nextProgress: number) => {
+    progressRef.current = nextProgress
+    const maxIndex = Math.max(0, points.length - 1)
+    const clipRight = clipRevealForProgress(nextProgress, maxIndex)
+    const pct = percentForProgress(nextProgress, points.length)
+    if (overlayRef.current) {
+      const poly = `polygon(0 0, ${clipRight} 0, ${clipRight} 100%, 0 100%)`
+      overlayRef.current.style.clipPath = poly
+      overlayRef.current.style.setProperty('-webkit-clip-path', poly)
+    }
+    if (fillRef.current) {
+      fillRef.current.style.width = pct
+    }
+    if (thumbRef.current) {
+      thumbRef.current.style.left = pct
+    }
+  }, [points.length])
+
+  useEffect(() => {
+    if (points.length <= 1) {
+      setIsPlaying(false)
+      applyVisualProgress(0)
+    } else {
+      applyVisualProgress(progressRef.current)
+    }
+  }, [applyVisualProgress, points.length])
+
   const handleSeek = useCallback((index: number) => {
     const safeTarget = Math.max(0, Math.min(index, points.length - 1))
     setCurrentIndex(safeTarget)
-    setProgress(safeTarget)
+    applyVisualProgress(safeTarget)
     setIsPlaying(false)
-  }, [points.length])
+  }, [applyVisualProgress, points.length])
 
-  // Continuous smooth playback via requestAnimationFrame
+  // Continuous smooth playback via requestAnimationFrame without per-frame React state updates
   useEffect(() => {
     if (!isPlaying || isDragging || points.length <= 1) return
 
     const maxIndex = points.length - 1
     const stepDuration = Math.max(600, Math.round(1800 / playbackSpeed))
-    let animationFrameId: number
+    let animationFrameId = 0
     let lastTime = performance.now()
+    let lastFloorIndex = Math.floor(progressRef.current)
     let isDwelling = false
     let dwellTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -218,33 +260,34 @@ export function ReplayPage() {
       const dt = currentTime - lastTime
       lastTime = currentTime
 
-      setProgress((prev) => {
-        const next = prev + dt / stepDuration
-        if (next >= maxIndex) {
-          isDwelling = true
-          setCurrentIndex(maxIndex)
-          dwellTimer = setTimeout(() => {
-            if (isLoop) {
-              setCurrentIndex(0)
-              setProgress(0)
-              lastTime = performance.now()
-              isDwelling = false
-              animationFrameId = requestAnimationFrame(step)
-            } else {
-              setIsPlaying(false)
-            }
-          }, stepDuration)
-          return maxIndex
-        }
-
-        const floorIdx = Math.floor(next)
-        setCurrentIndex((prevIdx) => (prevIdx !== floorIdx ? floorIdx : prevIdx))
-        return next
-      })
-
-      if (!isDwelling) {
-        animationFrameId = requestAnimationFrame(step)
+      const next = progressRef.current + dt / stepDuration
+      if (next >= maxIndex) {
+        isDwelling = true
+        applyVisualProgress(maxIndex)
+        lastFloorIndex = maxIndex
+        setCurrentIndex(maxIndex)
+        dwellTimer = setTimeout(() => {
+          if (isLoop) {
+            applyVisualProgress(0)
+            lastFloorIndex = 0
+            setCurrentIndex(0)
+            lastTime = performance.now()
+            isDwelling = false
+            animationFrameId = requestAnimationFrame(step)
+          } else {
+            setIsPlaying(false)
+          }
+        }, stepDuration)
+        return
       }
+
+      applyVisualProgress(next)
+      const floorIdx = Math.floor(next)
+      if (floorIdx !== lastFloorIndex) {
+        lastFloorIndex = floorIdx
+        setCurrentIndex(floorIdx)
+      }
+      animationFrameId = requestAnimationFrame(step)
     }
 
     animationFrameId = requestAnimationFrame(step)
@@ -253,9 +296,8 @@ export function ReplayPage() {
       cancelAnimationFrame(animationFrameId)
       if (dwellTimer) clearTimeout(dwellTimer)
     }
-  }, [isPlaying, isDragging, points.length, playbackSpeed, isLoop])
+  }, [applyVisualProgress, isPlaying, isDragging, points.length, playbackSpeed, isLoop])
 
-  // Pointer scrubbing interactions for smooth scrubbing
   const updateProgressFromPointer = useCallback((clientX: number) => {
     if (!trackRef.current || points.length <= 1) return
     const rect = trackRef.current.getBoundingClientRect()
@@ -264,9 +306,9 @@ export function ReplayPage() {
     const maxIndex = points.length - 1
     const exactProgress = ratio * maxIndex
     const targetIndex = Math.round(exactProgress)
-    setProgress(exactProgress)
-    setCurrentIndex(targetIndex)
-  }, [points.length])
+    applyVisualProgress(exactProgress)
+    setCurrentIndex((prev) => (prev === targetIndex ? prev : targetIndex))
+  }, [applyVisualProgress, points.length])
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (points.length <= 1 || !trackRef.current) return
@@ -294,23 +336,27 @@ export function ReplayPage() {
       // ignore
     }
     const maxIndex = Math.max(0, points.length - 1)
-    const nearestIndex = Math.max(0, Math.min(maxIndex, Math.round(progress)))
-    setProgress(nearestIndex)
+    const nearestIndex = Math.max(0, Math.min(maxIndex, Math.round(progressRef.current)))
+    applyVisualProgress(nearestIndex)
     setCurrentIndex(nearestIndex)
   }
 
-  // Keyboard navigation
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) return
 
       if (e.code === 'Space') {
+        if (e.target instanceof HTMLButtonElement || e.target instanceof HTMLAnchorElement) return
         e.preventDefault()
         if (currentIndex >= points.length - 1 && !isPlaying) {
           setCurrentIndex(0)
-          setProgress(0)
-          setIsPlaying(true)
-        } else {
+          applyVisualProgress(0)
+          if (points.length > 1) setIsPlaying(true)
+        } else if (points.length > 1) {
           setIsPlaying((prev) => !prev)
         }
       } else if (e.code === 'ArrowLeft') {
@@ -330,333 +376,298 @@ export function ReplayPage() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentIndex, points.length, isPlaying, handleSeek])
-
-  if (isLoading) return <LoadingScreen />
-  if (error) return <ErrorState error={error} onRetry={() => void refetch()} />
+  }, [applyVisualProgress, currentIndex, points.length, isPlaying, handleSeek])
 
   const safeIndex = Math.min(Math.max(0, currentIndex), Math.max(0, points.length - 1))
   const currentPoint = points[safeIndex] as TrendPoint | undefined
   const currentExam = currentPoint ? exams.find((e) => e.id === currentPoint.examId) : undefined
-  const currentSubjectScores = currentPoint ? subjectScores.filter((s) => s.exam_id === currentPoint.examId) : []
-
-  // Milestone Tag calculation
-  const milestoneTag = (() => {
-    if (!currentPoint || points.length === 0) return null
-    const historyPoints = points.slice(0, safeIndex + 1)
-    if (safeIndex === 0) return '🌱 成长起点'
-
-    const validScores = historyPoints.map((p) => p.score).filter((v): v is number => v !== null)
-    if (currentPoint.score !== null && validScores.length > 0 && currentPoint.score === Math.max(...validScores)) {
-      return '🌟 创阶段最高分'
-    }
-
-    const validRanks = historyPoints.map((p) => p.rank).filter((v): v is number => v !== null)
-    if (currentPoint.rank !== null && validRanks.length > 0 && currentPoint.rank === Math.min(...validRanks)) {
-      return '🏆 创阶段最好名次'
-    }
-
-    if (currentPoint.scoreChange !== null && currentPoint.scoreChange >= 15) {
-      return `🚀 分数大幅飞跃 (+${currentPoint.scoreChange.toFixed(1)}分)`
-    }
-    if (currentPoint.rankChange !== null && currentPoint.rankChange >= 10) {
-      return `📈 排名显著提升 (+${currentPoint.rankChange}名)`
-    }
-    if (currentPoint.scoreChange !== null && currentPoint.scoreChange > 0) {
-      return '✨ 稳步上升'
-    }
-    return null
-  })()
-
-  // Summary at the end of playback
-  const isAtEnd = safeIndex >= points.length - 1 && points.length > 1
-  const netScoreChange = (points.length > 1 && points[points.length - 1]?.score !== null && points[0]?.score !== null)
-    ? (points[points.length - 1]!.score! - points[0]!.score!)
-    : null
-
-  const labels = points.map((p) => p.examDate.slice(5).replace('-', '/'))
-  const rawScoreValues = points.map((p, idx) => (idx <= safeIndex ? (displayMode === 'percentage' ? p.scoreRate : p.score) : null))
-  const rankValues = points.map((p, idx) => (idx <= safeIndex ? p.rank : null))
-  const allScoreValues = points.map((p) => (displayMode === 'percentage' ? p.scoreRate : p.score))
-  const allRankValues = points.map((p) => p.rank)
-  const scoreAxisBounds = computeScoreAxisBounds(
-    allScoreValues,
-    displayMode,
-    points.map((p) => p.maxScore),
+  const currentSubjectScores = useMemo(
+    () => (currentPoint ? subjectScores.filter((s) => s.exam_id === currentPoint.examId) : []),
+    [currentPoint, subjectScores],
   )
-  const rankAxisBounds = computeRankAxisBounds(allRankValues)
 
-  const maxIndex = Math.max(0, points.length - 1)
-  const progressRatio = maxIndex > 0 ? Math.min(1, Math.max(0, progress / maxIndex)) : 1
-  const clipRevealRight = `calc(52px + ${progressRatio} * (100% - 76px))`
+  const labels = useMemo(() => points.map((p) => p.examDate.slice(5).replace('-', '/')), [points])
+  const allScoreValues = useMemo(
+    () => points.map((p) => (displayMode === 'percentage' ? p.scoreRate : p.score)),
+    [displayMode, points],
+  )
+  const allRankValues = useMemo(() => points.map((p) => p.rank), [points])
+  const scoreAxisBounds = useMemo(
+    () => computeScoreAxisBounds(allScoreValues, displayMode, points.map((p) => p.maxScore)),
+    [allScoreValues, displayMode, points],
+  )
+  const rankAxisBounds = useMemo(() => computeRankAxisBounds(allRankValues), [allRankValues])
 
-  const areaGradient = selectedProfile?.color_key === 'peach'
-    ? new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.32)' : 'rgba(166, 95, 70, 0.28)' },
-        { offset: 1, color: resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.01)' : 'rgba(166, 95, 70, 0.01)' },
-      ])
-    : new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-        { offset: 0, color: resolvedTheme === 'dark' ? 'rgba(130, 175, 151, 0.32)' : 'rgba(63, 110, 90, 0.28)' },
-        { offset: 1, color: resolvedTheme === 'dark' ? 'rgba(130, 175, 151, 0.01)' : 'rgba(63, 110, 90, 0.01)' },
-      ])
+  const areaGradient = useMemo(
+    () => new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+      {
+        offset: 0,
+        color: isPeach
+          ? (resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.30)' : 'rgba(166, 91, 65, 0.24)')
+          : (resolvedTheme === 'dark' ? 'rgba(130, 175, 151, 0.30)' : 'rgba(59, 106, 86, 0.24)'),
+      },
+      {
+        offset: 1,
+        color: isPeach
+          ? (resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.01)' : 'rgba(166, 91, 65, 0.01)')
+          : (resolvedTheme === 'dark' ? 'rgba(130, 175, 151, 0.01)' : 'rgba(59, 106, 86, 0.01)'),
+      },
+    ]),
+    [isPeach, resolvedTheme],
+  )
 
-  // Base Option: 负责坐标轴、刻度网格、全景虚线参考轨迹、考点已激活的标记节点与数值标签、交互提示 Tooltip
-  const baseOption: EChartsOption = {
-    animation: true,
-    animationDuration: 0,
-    animationDurationUpdate: 250,
-    animationEasingUpdate: 'cubicOut',
-    aria: { enabled: true },
-    color: [accentColor, resolvedTheme === 'dark' ? '#e19b7d' : '#a65f46'],
-    grid: [
-      { left: 52, right: 24, top: 34, height: '40%' },
-      { left: 52, right: 24, top: '56%', height: '36%' },
-    ],
-    legend: {
-      top: 2,
-      data: [displayMode === 'percentage' ? '得分率' : '原始分', '年级排名'],
-      textStyle: { color: chartTheme.muted, fontSize: 12 },
-    },
-    tooltip: {
-      trigger: 'axis',
-      confine: true,
-      backgroundColor: chartTheme.tooltip,
-      borderColor: chartTheme.line,
-      textStyle: { color: chartTheme.ink },
+  const baseOption = useMemo<EChartsOption>(() => {
+    const revealedScoreValues = points.map((p, idx) => (idx <= safeIndex ? (displayMode === 'percentage' ? p.scoreRate : p.score) : null))
+    const revealedRankValues = points.map((p, idx) => (idx <= safeIndex ? p.rank : null))
+    return {
+      animation: !prefersReducedMotion,
+      animationDuration: 0,
+      animationDurationUpdate: prefersReducedMotion ? 0 : 220,
+      animationEasingUpdate: 'cubicOut',
+      aria: { enabled: true },
+      color: [accentColor, rankColor],
+      grid: [
+        { left: 52, right: 24, top: 34, height: '40%' },
+        { left: 52, right: 24, top: '56%', height: '36%' },
+      ],
+      legend: {
+        top: 2,
+        data: [displayMode === 'percentage' ? '得分率' : '原始分', '年级排名'],
+        textStyle: { color: chartTheme.muted, fontSize: 12 },
+      },
+      tooltip: {
+        trigger: 'axis',
+        confine: true,
+        renderMode: 'richText',
+        backgroundColor: chartTheme.tooltip,
+        borderColor: chartTheme.line,
+        textStyle: { color: chartTheme.ink },
+        axisPointer: {
+          type: 'line',
+          snap: true,
+          lineStyle: {
+            color: chartTheme.line,
+            type: 'dashed',
+            width: 1.5,
+          },
+        },
+        formatter: (raw) => {
+          const params = Array.isArray(raw) ? raw : [raw]
+          const index = Number((params[0] as { dataIndex?: number })?.dataIndex ?? 0)
+          const point = points[index]
+          if (!point) return ''
+          const scoreText = point.score === null ? '未录入' : `${point.score}${point.maxScore === null ? '' : ` / ${point.maxScore}`}`
+          const rateText = point.scoreRate === null ? '—' : `${point.scoreRate.toFixed(1)}%`
+          const scoreDelta = displayMode === 'percentage' ? point.scoreRateChange : point.scoreChange
+          const scoreDeltaText = scoreDelta === null ? '无可比数据' : `${scoreDelta >= 0 ? '+' : ''}${scoreDelta.toFixed(1)}${displayMode === 'percentage' ? ' 个百分点' : ' 分'}`
+          const rankText = point.rank === null ? '未录入' : `第 ${point.rank} 名${point.participantCount ? ` / ${point.participantCount} 人` : ''}`
+          return `${point.examName}\n${point.examDate}\n分数：${scoreText}（${rateText}）\n变化：${scoreDeltaText}\n排名：${rankText}`
+        },
+      },
       axisPointer: {
-        type: 'line',
-        snap: true,
-        lineStyle: {
-          color: chartTheme.line,
-          type: 'dashed',
-          width: 1.5,
+        link: [{ xAxisIndex: 'all' }],
+      },
+      xAxis: [
+        {
+          type: 'category',
+          gridIndex: 0,
+          boundaryGap: false,
+          data: labels,
+          axisLabel: { show: false },
+          axisTick: { show: false },
+          axisLine: { lineStyle: { color: chartTheme.line } },
         },
-      },
-      formatter: (raw) => {
-        const params = Array.isArray(raw) ? raw : [raw]
-        const index = Number((params[0] as { dataIndex?: number })?.dataIndex ?? 0)
-        const point = points[index]
-        if (!point) return ''
-        const scoreText = point.score === null ? '未录入' : `${point.score}${point.maxScore === null ? '' : ` / ${point.maxScore}`}`
-        const rateText = point.scoreRate === null ? '—' : `${point.scoreRate.toFixed(1)}%`
-        const scoreDelta = displayMode === 'percentage' ? point.scoreRateChange : point.scoreChange
-        const scoreDeltaText = scoreDelta === null ? '无可比数据' : `${scoreDelta >= 0 ? '+' : ''}${scoreDelta.toFixed(1)}${displayMode === 'percentage' ? ' 个百分点' : ' 分'}`
-        const rankText = point.rank === null ? '未录入' : `第 ${point.rank} 名${point.participantCount ? ` / ${point.participantCount} 人` : ''}`
-        return `<div style="font-weight:600;margin-bottom:3px;">${point.examName}</div><div style="font-size:11px;opacity:0.8;margin-bottom:5px;">${point.examDate}</div><div>分数：${scoreText} (${rateText})</div><div>变化：${scoreDeltaText}</div><div>排名：${rankText}</div>`
-      },
-    },
-    axisPointer: {
-      link: [{ xAxisIndex: 'all' }],
-    },
-    xAxis: [
-      {
-        type: 'category',
-        gridIndex: 0,
-        boundaryGap: false,
-        data: labels,
-        axisLabel: { show: false },
-        axisTick: { show: false },
-        axisLine: { lineStyle: { color: chartTheme.line } },
-      },
-      {
-        type: 'category',
-        gridIndex: 1,
-        boundaryGap: false,
-        data: labels,
-        axisLabel: { color: chartTheme.muted, fontSize: 11 },
-        axisTick: { show: false },
-        axisLine: { lineStyle: { color: chartTheme.line } },
-      },
-    ],
-    yAxis: [
-      {
-        type: 'value',
-        gridIndex: 0,
-        name: displayMode === 'percentage' ? '得分率 %' : '分数',
-        min: scoreAxisBounds.min,
-        max: scoreAxisBounds.max,
-        interval: scoreAxisBounds.interval,
-        nameTextStyle: { color: chartTheme.muted, fontSize: 11 },
-        axisLabel: { color: chartTheme.muted, fontSize: 11 },
-        splitLine: { lineStyle: { color: chartTheme.split } },
-      },
-      {
-        type: 'value',
-        gridIndex: 1,
-        name: '年级排名',
-        inverse: true,
-        min: rankAxisBounds.min ?? 1,
-        max: rankAxisBounds.max,
-        interval: rankAxisBounds.interval,
-        minInterval: 1,
-        nameTextStyle: { color: chartTheme.muted, fontSize: 11 },
-        axisLabel: { color: chartTheme.muted, fontSize: 11 },
-        splitLine: { lineStyle: { color: chartTheme.split } },
-      },
-    ],
-    series: [
-      // 背景参考轨迹（全景虚线）
-      {
-        name: '总览背景',
-        type: 'line',
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        smooth: 0.42,
-        smoothMonotone: 'x',
-        connectNulls: true,
-        symbol: 'circle',
-        symbolSize: 4,
-        silent: true,
-        tooltip: { show: false },
-        lineStyle: {
-          width: 1.5,
-          type: 'dashed',
-          color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+        {
+          type: 'category',
+          gridIndex: 1,
+          boundaryGap: false,
+          data: labels,
+          axisLabel: { color: chartTheme.muted, fontSize: 11 },
+          axisTick: { show: false },
+          axisLine: { lineStyle: { color: chartTheme.line } },
         },
-        itemStyle: {
-          color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.12)',
+      ],
+      yAxis: [
+        {
+          type: 'value',
+          gridIndex: 0,
+          name: displayMode === 'percentage' ? '得分率 %' : '分数',
+          min: scoreAxisBounds.min,
+          max: scoreAxisBounds.max,
+          interval: scoreAxisBounds.interval,
+          nameTextStyle: { color: chartTheme.muted, fontSize: 11 },
+          axisLabel: { color: chartTheme.muted, fontSize: 11 },
+          splitLine: { lineStyle: { color: chartTheme.split } },
         },
-        data: allScoreValues,
-        z: 1,
-      },
-      // 主得分考点已达标记与文字标签（实线轨迹由顶层 Overlay 层通过 CSS 硬件加速顺滑平移揭示）
-      {
-        name: displayMode === 'percentage' ? '得分率' : '原始分',
-        type: 'line',
-        xAxisIndex: 0,
-        yAxisIndex: 0,
-        smooth: 0.42,
-        smoothMonotone: 'x',
-        connectNulls: false,
-        symbolSize: 8,
-        cursor: 'pointer',
-        triggerLineEvent: true,
-        z: 3,
-        lineStyle: { opacity: 0 },
-        label: {
-          show: true,
-          position: 'top',
-          distance: 6,
-          fontSize: 11,
-          fontWeight: 600,
-          color: accentColor,
-          formatter: (params) => {
-            const index = Number(params.dataIndex ?? 0)
-            if (index > safeIndex) return ''
-            const point = points[index]
-            if (!point) return ''
-            if (displayMode === 'percentage') {
-              return point.scoreRate === null ? '' : `${point.scoreRate.toFixed(1)}%`
+        {
+          type: 'value',
+          gridIndex: 1,
+          name: '年级排名',
+          inverse: true,
+          min: rankAxisBounds.min ?? 1,
+          max: rankAxisBounds.max,
+          interval: rankAxisBounds.interval,
+          minInterval: 1,
+          nameTextStyle: { color: chartTheme.muted, fontSize: 11 },
+          axisLabel: { color: chartTheme.muted, fontSize: 11 },
+          splitLine: { lineStyle: { color: chartTheme.split } },
+        },
+      ],
+      series: [
+        {
+          name: '总览背景',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: 0.42,
+          smoothMonotone: 'x',
+          connectNulls: true,
+          symbol: 'circle',
+          symbolSize: 4,
+          silent: true,
+          tooltip: { show: false },
+          lineStyle: {
+            width: 1.5,
+            type: 'dashed',
+            color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
+          },
+          itemStyle: {
+            color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.12)',
+          },
+          data: allScoreValues,
+          z: 1,
+        },
+        {
+          name: displayMode === 'percentage' ? '得分率' : '原始分',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 0,
+          smooth: 0.42,
+          smoothMonotone: 'x',
+          connectNulls: false,
+          symbolSize: 8,
+          cursor: 'pointer',
+          triggerLineEvent: true,
+          z: 3,
+          lineStyle: { opacity: 0 },
+          label: {
+            show: true,
+            position: 'top',
+            distance: 6,
+            fontSize: 11,
+            fontWeight: 600,
+            color: accentColor,
+            formatter: (params) => {
+              const index = Number(params.dataIndex ?? 0)
+              if (index > safeIndex) return ''
+              const point = points[index]
+              if (!point) return ''
+              if (displayMode === 'percentage') {
+                return point.scoreRate === null ? '' : `${point.scoreRate.toFixed(1)}%`
+              }
+              return point.score === null ? '' : `${point.score}分`
+            },
+          },
+          labelLayout: { hideOverlap: true },
+          emphasis: {
+            scale: 1.35,
+            focus: 'series',
+          },
+          data: revealedScoreValues.map((value, idx) => {
+            const isCurrent = idx === safeIndex
+            return {
+              value,
+              symbol: 'circle',
+              symbolSize: isCurrent ? 14 : 7,
+              itemStyle: isCurrent
+                ? {
+                    color: accentColor,
+                    borderColor: chartTheme.tooltip,
+                    borderWidth: 4,
+                  }
+                : { color: accentColor },
             }
-            return point.score === null ? '' : `${point.score}分`
+          }),
+        },
+        {
+          name: '排名背景',
+          type: 'line',
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          smooth: 0.42,
+          smoothMonotone: 'x',
+          connectNulls: true,
+          symbol: 'diamond',
+          symbolSize: 4,
+          silent: true,
+          tooltip: { show: false },
+          lineStyle: {
+            width: 1.5,
+            type: 'dashed',
+            color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.12)' : 'rgba(0, 0, 0, 0.09)',
           },
-        },
-        labelLayout: { hideOverlap: true },
-        emphasis: {
-          scale: 1.35,
-          focus: 'series',
-        },
-        data: rawScoreValues.map((value, idx) => {
-          const isCurrent = idx === safeIndex
-          return {
-            value,
-            symbol: 'circle',
-            symbolSize: isCurrent ? 14 : 7,
-            itemStyle: isCurrent
-              ? {
-                  color: accentColor,
-                  borderColor: chartTheme.tooltip,
-                  borderWidth: 4,
-                  shadowBlur: 14,
-                  shadowColor: accentColor,
-                }
-              : { color: accentColor },
-          }
-        }),
-      },
-      // 背景参考轨迹（排名虚线）
-      {
-        name: '排名背景',
-        type: 'line',
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        smooth: 0.42,
-        smoothMonotone: 'x',
-        connectNulls: true,
-        symbol: 'diamond',
-        symbolSize: 4,
-        silent: true,
-        tooltip: { show: false },
-        lineStyle: {
-          width: 1.5,
-          type: 'dashed',
-          color: resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.22)' : 'rgba(166, 95, 70, 0.15)',
-        },
-        itemStyle: {
-          color: resolvedTheme === 'dark' ? 'rgba(225, 155, 125, 0.28)' : 'rgba(166, 95, 70, 0.18)',
-        },
-        data: allRankValues,
-        z: 1,
-      },
-      // 主排名考点已达标记与文字标签
-      {
-        name: '年级排名',
-        type: 'line',
-        xAxisIndex: 1,
-        yAxisIndex: 1,
-        smooth: 0.42,
-        smoothMonotone: 'x',
-        connectNulls: false,
-        symbol: 'diamond',
-        symbolSize: 8,
-        cursor: 'pointer',
-        triggerLineEvent: true,
-        z: 3,
-        lineStyle: { opacity: 0 },
-        label: {
-          show: true,
-          position: 'top',
-          distance: 6,
-          fontSize: 11,
-          fontWeight: 600,
-          color: resolvedTheme === 'dark' ? '#e19b7d' : '#a65f46',
-          formatter: (params) => {
-            const index = Number(params.dataIndex ?? 0)
-            if (index > safeIndex) return ''
-            const point = points[index]
-            if (!point || point.rank === null) return ''
-            return `${point.rank}名`
+          itemStyle: {
+            color: resolvedTheme === 'dark' ? 'rgba(255, 255, 255, 0.18)' : 'rgba(0, 0, 0, 0.12)',
           },
+          data: allRankValues,
+          z: 1,
         },
-        labelLayout: { hideOverlap: true },
-        emphasis: {
-          scale: 1.35,
-          focus: 'series',
+        {
+          name: '年级排名',
+          type: 'line',
+          xAxisIndex: 1,
+          yAxisIndex: 1,
+          smooth: 0.42,
+          smoothMonotone: 'x',
+          connectNulls: false,
+          symbol: 'diamond',
+          symbolSize: 8,
+          cursor: 'pointer',
+          triggerLineEvent: true,
+          z: 3,
+          lineStyle: { opacity: 0 },
+          label: {
+            show: true,
+            position: 'top',
+            distance: 6,
+            fontSize: 11,
+            fontWeight: 600,
+            color: rankColor,
+            formatter: (params) => {
+              const index = Number(params.dataIndex ?? 0)
+              if (index > safeIndex) return ''
+              const point = points[index]
+              if (!point || point.rank === null) return ''
+              return `${point.rank}名`
+            },
+          },
+          labelLayout: { hideOverlap: true },
+          emphasis: {
+            scale: 1.35,
+            focus: 'series',
+          },
+          data: revealedRankValues.map((value, idx) => {
+            const isCurrent = idx === safeIndex
+            return {
+              value,
+              symbol: 'diamond',
+              symbolSize: isCurrent ? 14 : 7,
+              itemStyle: isCurrent
+                ? {
+                    color: rankColor,
+                    borderColor: chartTheme.tooltip,
+                    borderWidth: 4,
+                  }
+                : { color: rankColor },
+            }
+          }),
         },
-        data: rankValues.map((value, idx) => {
-          const isCurrent = idx === safeIndex
-          return {
-            value,
-            symbol: 'diamond',
-            symbolSize: isCurrent ? 14 : 7,
-            itemStyle: isCurrent
-              ? {
-                  borderColor: chartTheme.tooltip,
-                  borderWidth: 4,
-                  shadowBlur: 14,
-                  shadowColor: 'rgba(166, 95, 70, 0.6)',
-                }
-              : undefined,
-          }
-        }),
-      },
-    ],
-  }
+      ],
+    }
+  }, [accentColor, allRankValues, allScoreValues, chartTheme, displayMode, labels, points, prefersReducedMotion, rankAxisBounds, rankColor, resolvedTheme, safeIndex, scoreAxisBounds])
 
-  // Overlay Option: 专门绘制完整的顺滑平滑曲线与精致渐变面积，通过外层 CSS clipPath 硬件加速实现无级变速与丝滑生长流动
-  const overlayOption: EChartsOption = {
+  const overlayOption = useMemo<EChartsOption>(() => ({
     animation: false,
-    color: [accentColor, resolvedTheme === 'dark' ? '#e19b7d' : '#a65f46'],
     grid: [
       { left: 52, right: 24, top: 34, height: '40%' },
       { left: 52, right: 24, top: '56%', height: '36%' },
@@ -669,14 +680,18 @@ export function ReplayPage() {
         gridIndex: 0,
         boundaryGap: false,
         data: labels,
-        show: false,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
       },
       {
         type: 'category',
         gridIndex: 1,
         boundaryGap: false,
         data: labels,
-        show: false,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
       },
     ],
     yAxis: [
@@ -686,7 +701,10 @@ export function ReplayPage() {
         min: scoreAxisBounds.min,
         max: scoreAxisBounds.max,
         interval: scoreAxisBounds.interval,
-        show: false,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
       },
       {
         type: 'value',
@@ -696,11 +714,13 @@ export function ReplayPage() {
         max: rankAxisBounds.max,
         interval: rankAxisBounds.interval,
         minInterval: 1,
-        show: false,
+        axisLabel: { show: false },
+        axisTick: { show: false },
+        axisLine: { show: false },
+        splitLine: { show: false },
       },
     ],
     series: [
-      // 连续顺滑主得分曲线与面积渐变填充
       {
         name: displayMode === 'percentage' ? '得分率' : '原始分',
         type: 'line',
@@ -720,7 +740,6 @@ export function ReplayPage() {
         },
         data: allScoreValues,
       },
-      // 连续顺滑主排名曲线
       {
         name: '年级排名',
         type: 'line',
@@ -735,24 +754,74 @@ export function ReplayPage() {
         z: 3,
         lineStyle: {
           width: 2.5,
-          color: resolvedTheme === 'dark' ? '#e19b7d' : '#a65f46',
+          type: [6, 3],
+          color: rankColor,
         },
         data: allRankValues,
       },
     ],
-  }
+  }), [accentColor, allRankValues, allScoreValues, areaGradient, displayMode, labels, rankAxisBounds, rankColor, scoreAxisBounds])
+
+  const baseEvents = useMemo(() => ({
+    click: (params: { dataIndex?: number }) => {
+      if (typeof params.dataIndex === 'number') {
+        handleSeek(params.dataIndex)
+      }
+    },
+  }), [handleSeek])
+
+  if (isLoading) return <LoadingScreen />
+  if (error) return <ErrorState error={error} onRetry={() => void refetch()} />
+
+  const milestone = (() => {
+    if (!currentPoint || points.length === 0) return null
+    const historyPoints = points.slice(0, safeIndex + 1)
+    if (safeIndex === 0) return { icon: Sprout, text: '成长起点' }
+
+    const validRates = historyPoints.map((p) => p.scoreRate).filter((v): v is number => v !== null)
+    if (currentPoint.scoreRate !== null && validRates.length > 0 && currentPoint.scoreRate >= Math.max(...validRates) - 1e-6) {
+      return { icon: Sparkles, text: '创阶段最高得分率' }
+    }
+
+    const validPercentiles = historyPoints.map((p) => p.rankPercentile).filter((v): v is number => v !== null)
+    if (currentPoint.rankPercentile !== null && validPercentiles.length > 0 && currentPoint.rankPercentile >= Math.max(...validPercentiles) - 1e-6) {
+      return { icon: Trophy, text: '创阶段最好名次' }
+    }
+
+    if (currentPoint.scoreRateChange !== null && currentPoint.scoreRateChange >= 3) {
+      return { icon: TrendingUp, text: `得分率跃升 (+${currentPoint.scoreRateChange.toFixed(1)} 个点)` }
+    }
+    if (currentPoint.rankPercentileChange !== null && currentPoint.rankPercentileChange >= 2) {
+      return { icon: TrendingUp, text: `排名明显上升 (+${currentPoint.rankPercentileChange.toFixed(1)} 个点)` }
+    }
+    if (currentPoint.scoreRateChange !== null && currentPoint.scoreRateChange > 0) {
+      return { icon: Sparkles, text: '稳步提升' }
+    }
+    return null
+  })()
+
+  const isAtEnd = safeIndex >= points.length - 1 && points.length > 1
+  const netRateChange = points.length > 1 && points[points.length - 1]?.scoreRate !== null && points[0]?.scoreRate !== null
+    ? points[points.length - 1]!.scoreRate! - points[0]!.scoreRate!
+    : null
+  const netScoreChange = points.length > 1 && points[points.length - 1]?.score !== null && points[0]?.score !== null
+    ? points[points.length - 1]!.score! - points[0]!.score!
+    : null
+  const topPercent = currentPoint ? calculateTopPercent(currentPoint.rank, currentPoint.participantCount) : null
+
+  const maxIndex = Math.max(0, points.length - 1)
+  const initialClipRight = clipRevealForProgress(progressRef.current, maxIndex)
 
   const handleMetricChange = (newMetric: TrendMetric) => {
     setMetric(newMetric)
     setSearchParams({ metric: newMetric })
     setCurrentIndex(0)
-    setProgress(0)
-    setIsPlaying(true)
+    applyVisualProgress(0)
+    setIsPlaying(!prefersReducedMotion)
   }
 
   return (
     <div className={`replay-page ${isLandscape ? 'replay-page--landscape' : ''} ${isFullscreen ? 'replay-page--fullscreen' : ''}`}>
-      {/* Full-bleed Top Navigation */}
       <header className="replay-page__topbar">
         <div className="replay-page__topbar-left">
           <Link to="/" className="replay-page__back-btn" aria-label="返回总览">
@@ -768,7 +837,6 @@ export function ReplayPage() {
         </div>
 
         <div className="replay-page__topbar-right">
-          {/* Metric Tabs */}
           <div className="replay-page__metric-tabs" role="tablist" aria-label="科目切换">
             {metrics.map((item) => (
               <button
@@ -784,10 +852,10 @@ export function ReplayPage() {
             ))}
           </div>
 
-          {/* Raw / Rate Toggle */}
           <div className="segmented segmented--small" role="group" aria-label="分数显示模式">
             <button
               type="button"
+              aria-pressed={displayMode === 'raw'}
               className={displayMode === 'raw' ? 'active' : ''}
               onClick={() => setDisplayMode('raw')}
             >
@@ -795,6 +863,7 @@ export function ReplayPage() {
             </button>
             <button
               type="button"
+              aria-pressed={displayMode === 'percentage'}
               className={displayMode === 'percentage' ? 'active' : ''}
               onClick={() => setDisplayMode('percentage')}
             >
@@ -802,7 +871,6 @@ export function ReplayPage() {
             </button>
           </div>
 
-          {/* Fullscreen Landscape Toggle */}
           <button
             type="button"
             className={`replay-page__fs-btn ${isFullscreen ? 'replay-page__fs-btn--active' : ''}`}
@@ -816,7 +884,6 @@ export function ReplayPage() {
         </div>
       </header>
 
-      {/* Main Content Area */}
       {points.length === 0 ? (
         <main className="replay-page__empty">
           <BookOpenCheck size={48} />
@@ -828,9 +895,8 @@ export function ReplayPage() {
         </main>
       ) : (
         <main className="replay-page__stage">
-          {/* Integrated Spotlight Header Strip */}
           {currentPoint && (
-            <section className="replay-card" aria-live="polite">
+            <section className="replay-card">
               <div className="replay-card__header">
                 <div className="replay-card__tags">
                   <span className="replay-card__date">{formatDate(currentPoint.examDate)}</span>
@@ -838,10 +904,14 @@ export function ReplayPage() {
                     {currentExam?.kind === 'comprehensive' ? '综合考试' : '单科测验'}
                     {currentExam?.term ? ` · ${currentExam.term}` : ''}
                   </span>
-                  {milestoneTag && <span className="replay-card__milestone">{milestoneTag}</span>}
+                  {milestone && (
+                    <span className="replay-card__milestone">
+                      <milestone.icon size={13} aria-hidden="true" />
+                      <span>{milestone.text}</span>
+                    </span>
+                  )}
                 </div>
                 <h2 key={currentPoint.examId} className="replay-card__title replay-card__animated-value">{currentPoint.examName}</h2>
-                {/* Subject Breakdown if comprehensive */}
                 {currentExam?.kind === 'comprehensive' && currentSubjectScores.length > 0 && (
                   <div key={`${currentPoint.examId}-subs`} className="replay-card__subjects replay-card__animated-value">
                     {currentSubjectScores.map((subj) => (
@@ -856,10 +926,9 @@ export function ReplayPage() {
               </div>
 
               <div className="replay-card__stats">
-                {/* Score */}
                 <div className="replay-card__stat-item">
                   <span className="replay-card__stat-label">
-                    <TrendingUp size={13} /> 成绩与得分率
+                    <TrendingUp size={13} aria-hidden="true" /> 成绩与得分率
                   </span>
                   <div key={`${currentPoint.examId}-${displayMode}-score`} className="replay-card__stat-main replay-card__animated-value">
                     <strong>
@@ -874,29 +943,28 @@ export function ReplayPage() {
                     )}
                   </div>
                   {currentPoint.scoreRateChange !== null && (
-                    <span className={`replay-card__delta change-text--${currentPoint.scoreRateChange > 0 ? 'up' : currentPoint.scoreRateChange < 0 ? 'down' : 'steady'}`}>
+                    <span className={`replay-card__delta change-text change-text--${currentPoint.scoreRateChange > 0 ? 'up' : currentPoint.scoreRateChange < 0 ? 'down' : 'steady'}`}>
                       较上次 {signed(currentPoint.scoreRateChange, ' 个百分点')}
                     </span>
                   )}
                 </div>
 
-                {/* Rank */}
                 <div className="replay-card__stat-item">
                   <span className="replay-card__stat-label">
-                    <Trophy size={13} /> 年级排名
+                    <Trophy size={13} aria-hidden="true" /> 年级排名
                   </span>
                   <div key={`${currentPoint.examId}-rank`} className="replay-card__stat-main replay-card__animated-value">
                     <strong>
                       {currentPoint.rank !== null ? `第 ${currentPoint.rank} 名` : '未录入'}
                     </strong>
-                    {currentPoint.rankPercentile !== null && (
+                    {topPercent !== null && (
                       <small className="replay-card__rate-badge">
-                        前 {(100 - currentPoint.rankPercentile).toFixed(1)}%
+                        前 {topPercent.toFixed(1)}%
                       </small>
                     )}
                   </div>
                   {currentPoint.rankChange !== null ? (
-                    <span className={`replay-card__delta change-text--${currentPoint.rankChange > 0 ? 'up' : currentPoint.rankChange < 0 ? 'down' : 'steady'}`}>
+                    <span className={`replay-card__delta change-text change-text--${currentPoint.rankChange > 0 ? 'up' : currentPoint.rankChange < 0 ? 'down' : 'steady'}`}>
                       较上次 {currentPoint.rankChange > 0 ? `提升 ${currentPoint.rankChange} 名` : currentPoint.rankChange < 0 ? `后退 ${Math.abs(currentPoint.rankChange)} 名` : '持平'}
                     </span>
                   ) : currentPoint.participantCount ? (
@@ -907,9 +975,7 @@ export function ReplayPage() {
             </section>
           )}
 
-          {/* Full-bleed ECharts Canvas Stage */}
           <section className="replay-chart-stage">
-            {/* 底层 Base Chart：负责坐标轴、刻度网格、背景全景虚线、已激活节点及 Tooltip 交互 */}
             <ReactEChartsCore
               key={`${metric}-base`}
               echarts={echarts}
@@ -918,25 +984,19 @@ export function ReplayPage() {
               style={{ width: '100%', height: '100%' }}
               notMerge={false}
               lazyUpdate={true}
-              onEvents={{
-                click: (params: { dataIndex?: number }) => {
-                  if (typeof params.dataIndex === 'number') {
-                    handleSeek(params.dataIndex)
-                  }
-                },
-              }}
+              onEvents={baseEvents}
             />
 
-            {/* 顶层 Overlay Chart：纯曲线与渐变面积，应用 CSS 硬件加速 clip-path 实现无卡顿丝滑生长揭示 */}
             {points.length > 0 && (
               <div
+                ref={overlayRef}
                 className="replay-chart-overlay"
                 style={{
                   position: 'absolute',
                   inset: 0,
                   pointerEvents: 'none',
-                  clipPath: `polygon(0 0, ${clipRevealRight} 0, ${clipRevealRight} 100%, 0 100%)`,
-                  WebkitClipPath: `polygon(0 0, ${clipRevealRight} 0, ${clipRevealRight} 100%, 0 100%)`,
+                  clipPath: `polygon(0 0, ${initialClipRight} 0, ${initialClipRight} 100%, 0 100%)`,
+                  WebkitClipPath: `polygon(0 0, ${initialClipRight} 0, ${initialClipRight} 100%, 0 100%)`,
                 }}
               >
                 <ReactEChartsCore
@@ -945,22 +1005,26 @@ export function ReplayPage() {
                   option={overlayOption}
                   className="replay-chart-canvas"
                   style={{ width: '100%', height: '100%' }}
-                  notMerge={true}
+                  notMerge={false}
                   lazyUpdate={true}
                 />
               </div>
             )}
-
           </section>
         </main>
       )}
 
-      {/* Full-width Playback Dock */}
       {points.length > 0 && (
         <footer className="replay-dock">
-          {/* Timeline Scrubber */}
           <div
             className={`replay-dock__scrubber ${isDragging ? 'replay-dock__scrubber--dragging' : ''}`}
+            role="slider"
+            tabIndex={0}
+            aria-label="成长轨迹播放进度"
+            aria-valuemin={1}
+            aria-valuemax={Math.max(1, points.length)}
+            aria-valuenow={safeIndex + 1}
+            aria-valuetext={currentPoint ? `第 ${safeIndex + 1} 场：${currentPoint.examName} (${currentPoint.examDate})` : undefined}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
@@ -968,17 +1032,15 @@ export function ReplayPage() {
           >
             <div className="replay-dock__track" ref={trackRef}>
               <div
+                ref={fillRef}
                 className={`replay-dock__fill ${isPlaying || isDragging ? 'replay-dock__fill--continuous' : ''}`}
-                style={{
-                  width: points.length > 1 ? `${(Math.min(progress, points.length - 1) / (points.length - 1)) * 100}%` : '100%',
-                }}
+                style={{ width: percentForProgress(progressRef.current, points.length) }}
               />
               {points.length > 1 && (
                 <div
+                  ref={thumbRef}
                   className="replay-dock__thumb"
-                  style={{
-                    left: `${(Math.min(progress, points.length - 1) / (points.length - 1)) * 100}%`,
-                  }}
+                  style={{ left: percentForProgress(progressRef.current, points.length) }}
                   aria-hidden="true"
                 />
               )}
@@ -1009,9 +1071,7 @@ export function ReplayPage() {
             </div>
           </div>
 
-          {/* Playback Controls Row */}
           <div className="replay-dock__controls">
-            {/* Left: Speed & Loop */}
             <div className="replay-dock__group-left">
               <button
                 type="button"
@@ -1024,11 +1084,12 @@ export function ReplayPage() {
                 <span>{isLoop ? '循环' : '单次'}</span>
               </button>
 
-              <div className="replay-dock__speed-group">
+              <div className="replay-dock__speed-group" role="group" aria-label="播放速度">
                 {[1, 1.5, 2].map((speed) => (
                   <button
                     key={speed}
                     type="button"
+                    aria-pressed={playbackSpeed === speed}
                     className={`replay-dock__speed-btn ${playbackSpeed === speed ? 'replay-dock__speed-btn--active' : ''}`}
                     onClick={() => setPlaybackSpeed(speed)}
                   >
@@ -1038,7 +1099,6 @@ export function ReplayPage() {
               </div>
             </div>
 
-            {/* Center: Main Step Buttons */}
             <div className="replay-dock__group-center">
               <button
                 type="button"
@@ -1064,14 +1124,16 @@ export function ReplayPage() {
                 type="button"
                 className="button button--primary replay-dock__play-btn"
                 onClick={() => {
+                  if (points.length <= 1) return
                   if (safeIndex >= points.length - 1 && !isPlaying) {
                     setCurrentIndex(0)
-                    setProgress(0)
+                    applyVisualProgress(0)
                     setIsPlaying(true)
                   } else {
                     setIsPlaying((prev) => !prev)
                   }
                 }}
+                disabled={points.length <= 1}
                 title={isPlaying ? '暂停 (空格)' : '播放 (空格)'}
                 aria-label={isPlaying ? '暂停' : isAtEnd ? '重新播放' : '播放'}
               >
@@ -1100,12 +1162,17 @@ export function ReplayPage() {
               </button>
             </div>
 
-            {/* Right: Inline completion note or hint */}
             <div className="replay-dock__group-right">
-              {isAtEnd && netScoreChange !== null ? (
+              {isAtEnd && (displayMode === 'percentage' ? netRateChange !== null : netScoreChange !== null) ? (
                 <span className="replay-dock__status-badge">
                   <Sparkles size={13} />
-                  <span>已播完全部 {points.length} 场 (总分 {signed(netScoreChange, '分')})</span>
+                  <span>
+                    已播完全部 {points.length} 场（{METRIC_LABELS[metric]}
+                    {displayMode === 'percentage'
+                      ? ` ${signed(netRateChange!, ' 个百分点')}`
+                      : ` ${signed(netScoreChange!, '分')}`}
+                    ）
+                  </span>
                 </span>
               ) : (
                 <span className="replay-dock__hint-text">按空格键暂停 · 方向键切换</span>

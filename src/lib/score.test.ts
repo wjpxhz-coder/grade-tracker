@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   calculateRankPercentile,
   calculateScoreRate,
+  calculateTopPercent,
   defaultScoreDisplayMode,
   deriveTrendPoints,
   sumSubjectScores,
+  toTrendRecords,
   type ExamTrendRecord,
 } from "./score";
 
@@ -112,5 +114,49 @@ describe("score calculations", () => {
       scoredSubjectCount: 2,
       maxScoreSubjectCount: 2,
     });
+  });
+
+  it("calculates rank top percent and maps exam records cleanly", () => {
+    expect(calculateTopPercent(1, 1000)).toBeCloseTo(0.1);
+    expect(calculateTopPercent(0, 1000)).toBeNull();
+    const mapped = toTrendRecords(
+      [{
+        id: "e1",
+        space_id: "s1",
+        student_id: "u1",
+        title: "期中",
+        exam_date: "2026-10-01",
+        kind: "comprehensive",
+        primary_subject: null,
+        total_score: 600,
+        total_full_score: 750,
+        rank_value: 10,
+        participant_count: 500,
+        rank_scope: "overall",
+        visibility: "shared",
+        academic_year: null,
+        term: null,
+        category: null,
+        created_by: "u1",
+        updated_by: "u1",
+        version: 1,
+        created_at: "2026-10-01T00:00:00Z",
+        updated_at: "2026-10-01T00:00:00Z",
+        deleted_at: null,
+        deleted_by: null,
+      }],
+      [{
+        id: "sc1",
+        exam_id: "e1",
+        subject: "math",
+        score: 140,
+        full_score: 150,
+        rank_value: 5,
+        participant_count: 500,
+      }],
+    );
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0].subjectScores).toHaveLength(1);
+    expect(mapped[0].subjectScores?.[0]).toMatchObject({ subject: "math", score: 140 });
   });
 });

@@ -1,6 +1,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const BUCKET = "exam-attachments";
+const AVATAR_BUCKET = "profile-avatars";
 const RETENTION_DAYS = 30;
 const BATCH_SIZE = 100;
 const MAX_BATCHES_PER_RUN = 10;
@@ -83,13 +84,19 @@ Deno.serve(async (request) => {
   let attachmentsPurged = 0;
   let notesPurged = 0;
   let orphanObjectsPurged = 0;
+  let orphanAvatarsPurged = 0;
   let storageObjectsRemoved = 0;
+  const failedExamIds = new Set<string>();
+  const failedAttachmentIds = new Set<string>();
 
-  async function removeStorageObjects(paths: string[] | null): Promise<void> {
+  async function removeStorageObjects(
+    paths: string[] | null,
+    bucket = BUCKET,
+  ): Promise<void> {
     const uniquePaths = [...new Set((paths ?? []).filter(Boolean))];
     if (uniquePaths.length === 0) return;
 
-    const { error } = await supabase.storage.from(BUCKET).remove(uniquePaths);
+    const { error } = await supabase.storage.from(bucket).remove(uniquePaths);
     if (error) throw error;
     storageObjectsRemoved += uniquePaths.length;
   }
@@ -102,7 +109,9 @@ Deno.serve(async (request) => {
       });
       if (error) throw error;
 
-      const claims = (data ?? []) as ExamClaim[];
+      const claims = ((data ?? []) as ExamClaim[]).filter(
+        (claim) => !failedExamIds.has(claim.exam_id),
+      );
       if (claims.length === 0) break;
 
       for (const claim of claims) {
@@ -116,6 +125,7 @@ Deno.serve(async (request) => {
           if (finalized !== true) throw new Error("purge_claim_was_not_finalized");
           examsPurged += 1;
         } catch (error) {
+          failedExamIds.add(claim.exam_id);
           errors.push({
             entity: "exam",
             id: claim.exam_id,
@@ -157,7 +167,9 @@ Deno.serve(async (request) => {
       });
       if (error) throw error;
 
-      const claims = (data ?? []) as AttachmentClaim[];
+      const claims = ((data ?? []) as AttachmentClaim[]).filter(
+        (claim) => !failedAttachmentIds.has(claim.attachment_id),
+      );
       if (claims.length === 0) break;
 
       for (const claim of claims) {
@@ -171,6 +183,7 @@ Deno.serve(async (request) => {
           if (finalized !== true) throw new Error("purge_claim_was_not_finalized");
           attachmentsPurged += 1;
         } catch (error) {
+          failedAttachmentIds.add(claim.attachment_id);
           errors.push({
             entity: "attachment",
             id: claim.attachment_id,
@@ -210,6 +223,21 @@ Deno.serve(async (request) => {
       orphanObjectsPurged += paths.length;
       if (paths.length < BATCH_SIZE) break;
     }
+
+    for (let batch = 0; batch < MAX_BATCHES_PER_RUN; batch += 1) {
+      const { data, error } = await supabase.rpc("list_stale_orphan_avatars", {
+        p_before: orphanCutoff,
+        p_limit: BATCH_SIZE,
+      });
+      if (error) throw error;
+      const paths = ((data ?? []) as Array<{ storage_path: string }>)
+        .map((row) => row.storage_path)
+        .filter(Boolean);
+      if (paths.length === 0) break;
+      await removeStorageObjects(paths, AVATAR_BUCKET);
+      orphanAvatarsPurged += paths.length;
+      if (paths.length < BATCH_SIZE) break;
+    }
   } catch (error) {
     errors.push({ entity: "function", message: errorMessage(error) });
     return json(
@@ -220,6 +248,7 @@ Deno.serve(async (request) => {
         attachments_purged: attachmentsPurged,
         notes_purged: notesPurged,
         orphan_objects_purged: orphanObjectsPurged,
+        orphan_avatars_purged: orphanAvatarsPurged,
         storage_objects_removed: storageObjectsRemoved,
         errors,
       },
@@ -227,14 +256,18 @@ Deno.serve(async (request) => {
     );
   }
 
-  return json({
-    ok: errors.length === 0,
-    cutoff,
-    exams_purged: examsPurged,
-    attachments_purged: attachmentsPurged,
-    notes_purged: notesPurged,
-    orphan_objects_purged: orphanObjectsPurged,
-    storage_objects_removed: storageObjectsRemoved,
-    errors,
-  });
+  return json(
+    {
+      ok: errors.length === 0,
+      cutoff,
+      exams_purged: examsPurged,
+      attachments_purged: attachmentsPurged,
+      notes_purged: notesPurged,
+      orphan_objects_purged: orphanObjectsPurged,
+      orphan_avatars_purged: orphanAvatarsPurged,
+      storage_objects_removed: storageObjectsRemoved,
+      errors,
+    },
+    errors.length === 0 ? 200 : 500,
+  );
 });

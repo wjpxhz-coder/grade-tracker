@@ -1,15 +1,16 @@
 import type { Session, User } from '@supabase/supabase-js'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { getMembership, getProfile, listProfiles, prefetchProfileAvatar } from '../lib/api'
+import { getMembership, getProfile, getSpaceSettings, invalidateAvatarCache, listProfiles, prefetchProfileAvatar } from '../lib/api'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
-import type { Profile, SpaceMember } from '../types/domain'
+import type { Profile, SpaceMember, SpaceSettings } from '../types/domain'
 
 interface AuthContextValue {
   session: Session | null
   user: User | null
   profile: Profile | null
   membership: SpaceMember | null
+  spaceSettings?: SpaceSettings | null
   profiles: Profile[]
   loading: boolean
   configured: boolean
@@ -34,11 +35,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setSession(data.session)
         setSessionLoading(false)
       }
+    }).catch(() => {
+      if (active) setSessionLoading(false)
     })
     const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession)
       setSessionLoading(false)
-      if (!nextSession) queryClient.clear()
+      if (!nextSession) {
+        invalidateAvatarCache()
+        queryClient.clear()
+      }
     })
     return () => {
       active = false
@@ -62,6 +68,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     queryFn: listProfiles,
     enabled: Boolean(membershipQuery.data),
   })
+  const spaceSettingsQuery = useQuery({
+    queryKey: ['space-settings', membershipQuery.data?.space_id],
+    queryFn: () => getSpaceSettings(membershipQuery.data!.space_id),
+    enabled: Boolean(membershipQuery.data?.space_id),
+    retry: 1,
+  })
 
   useEffect(() => {
     if (profileQuery.data?.avatar_path) {
@@ -84,6 +96,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       profile: profileQuery.data ?? null,
       membership: membershipQuery.data ?? null,
+      spaceSettings: spaceSettingsQuery.data ?? null,
       profiles: profilesQuery.data ?? [],
       loading:
         sessionLoading ||
@@ -94,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           profileQuery.refetch(),
           membershipQuery.refetch(),
           profilesQuery.refetch(),
+          ...(membershipQuery.data?.space_id ? [spaceSettingsQuery.refetch()] : []),
         ])
       },
     }),
@@ -106,6 +120,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       membershipQuery.data,
       membershipQuery.isLoading,
       membershipQuery.refetch,
+      spaceSettingsQuery.data,
+      spaceSettingsQuery.refetch,
       profilesQuery.data,
       profilesQuery.isLoading,
       profilesQuery.refetch,

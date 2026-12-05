@@ -192,4 +192,16 @@ describe('TrendCharts', () => {
     expect(rateYAxis.min).toBeGreaterThan(50)
     expect(rateYAxis.max).toBeLessThan(95)
   })
+
+  it('uses distinct colors for score and rank series when accentKey is peach', () => {
+    capturedOption = null
+    render(
+      <MemoryRouter>
+        <TrendCharts exams={[mockExam]} subjectScores={mockScores} metric="total" accentKey="peach" />
+      </MemoryRouter>
+    )
+    const colors = capturedOption?.color as string[]
+    expect(colors).toHaveLength(2)
+    expect(colors[0]).not.toBe(colors[1])
+  })
 })

@@ -9,53 +9,79 @@ export interface BeforeInstallPromptEvent extends Event {
   prompt(): Promise<void>
 }
 
+interface PwaInstallState {
+  deferredPrompt: BeforeInstallPromptEvent | null
+  isInstalled: boolean
+  isIos: boolean
+}
+
+let initialized = false
+let state: PwaInstallState = {
+  deferredPrompt: null,
+  isInstalled: false,
+  isIos: false,
+}
+const listeners = new Set<() => void>()
+
+function emit() {
+  for (const listener of listeners) listener()
+}
+
+function checkStandalone(): boolean {
+  if (typeof window === 'undefined') return false
+  const isStandaloneMedia = window.matchMedia?.('(display-mode: standalone)').matches ?? false
+  const isIosStandalone = Boolean((window.navigator as unknown as { standalone?: boolean })?.standalone)
+  return isStandaloneMedia || isIosStandalone
+}
+
+function syncEnvironment() {
+  if (typeof window === 'undefined') return
+  const installed = checkStandalone()
+  const userAgent = window.navigator.userAgent.toLowerCase()
+  const ios = /iphone|ipad|ipod/.test(userAgent) && !installed
+  state = { ...state, isInstalled: installed, isIos: ios }
+}
+
+export function initPwaInstallCapture(): void {
+  if (typeof window === 'undefined' || initialized) return
+  initialized = true
+  syncEnvironment()
+
+  window.addEventListener('beforeinstallprompt', (e: Event) => {
+    e.preventDefault()
+    state = { ...state, deferredPrompt: e as BeforeInstallPromptEvent }
+    emit()
+  })
+
+  window.addEventListener('appinstalled', () => {
+    state = { ...state, deferredPrompt: null, isInstalled: true }
+    emit()
+  })
+}
+
 export function usePwaInstall() {
-  const [deferredPrompt, setDeferredPrompt] = useState<BeforeInstallPromptEvent | null>(null)
-  const [isInstalled, setIsInstalled] = useState(false)
-  const [isIos, setIsIos] = useState(false)
+  const [, setVersion] = useState(0)
 
   useEffect(() => {
-    if (typeof window === 'undefined') return
-
-    const checkStandalone = () => {
-      const isStandaloneMedia = window.matchMedia?.('(display-mode: standalone)').matches ?? false
-      const isIosStandalone = Boolean((window.navigator as unknown as { standalone?: boolean })?.standalone)
-      return isStandaloneMedia || isIosStandalone
-    }
-
-    setIsInstalled(checkStandalone())
-
-    const userAgent = window.navigator.userAgent.toLowerCase()
-    const isIosDevice = /iphone|ipad|ipod/.test(userAgent) && !checkStandalone()
-    setIsIos(isIosDevice)
-
-    const handleBeforeInstallPrompt = (e: Event) => {
-      // Prevent default mini-infobar or browser handling
-      e.preventDefault()
-      setDeferredPrompt(e as BeforeInstallPromptEvent)
-    }
-
-    const handleAppInstalled = () => {
-      setDeferredPrompt(null)
-      setIsInstalled(true)
-    }
-
-    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-    window.addEventListener('appinstalled', handleAppInstalled)
-
+    initPwaInstallCapture()
+    syncEnvironment()
+    const listener = () => setVersion((v) => v + 1)
+    listeners.add(listener)
+    listener()
     return () => {
-      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
-      window.removeEventListener('appinstalled', handleAppInstalled)
+      listeners.delete(listener)
     }
   }, [])
 
   async function promptInstall(): Promise<boolean> {
-    if (!deferredPrompt) return false
+    const promptEvent = state.deferredPrompt
+    if (!promptEvent) return false
     try {
-      await deferredPrompt.prompt()
-      const choiceResult = await deferredPrompt.userChoice
+      await promptEvent.prompt()
+      const choiceResult = await promptEvent.userChoice
       if (choiceResult.outcome === 'accepted') {
-        setDeferredPrompt(null)
+        state = { ...state, deferredPrompt: null }
+        emit()
         return true
       }
       return false
@@ -65,9 +91,9 @@ export function usePwaInstall() {
   }
 
   return {
-    isInstallable: Boolean(deferredPrompt),
-    isInstalled,
-    isIos,
+    isInstallable: Boolean(state.deferredPrompt),
+    isInstalled: state.isInstalled,
+    isIos: state.isIos,
     promptInstall,
   }
 }

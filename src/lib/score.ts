@@ -1,3 +1,5 @@
+import type { Exam, SubjectScore } from "../types/domain";
+
 export const SUBJECT_CODES = [
   "chinese",
   "math",
@@ -102,6 +104,55 @@ export function calculateRankPercentile(
   }
 
   return ((safeCount - safeRank + 1) / safeCount) * 100;
+}
+
+export function calculateTopPercent(
+  rank: number | null | undefined,
+  participantCount: number | null | undefined,
+): number | null {
+  const safeRank = finiteOrNull(rank);
+  const safeCount = finiteOrNull(participantCount);
+  if (
+    safeRank === null ||
+    safeCount === null ||
+    safeRank < 1 ||
+    safeCount < 1 ||
+    safeRank > safeCount
+  ) {
+    return null;
+  }
+
+  return (safeRank / safeCount) * 100;
+}
+
+export function toTrendRecords(
+  exams: readonly Exam[],
+  scores: readonly SubjectScore[],
+): ExamTrendRecord[] {
+  const byExam = new Map<string, SubjectScore[]>();
+  for (const score of scores) {
+    const bucket = byExam.get(score.exam_id);
+    if (bucket) bucket.push(score);
+    else byExam.set(score.exam_id, [score]);
+  }
+  return exams.map((exam) => ({
+    id: exam.id,
+    name: exam.title,
+    examDate: exam.exam_date,
+    kind: exam.kind,
+    primarySubject: exam.primary_subject,
+    score: exam.total_score,
+    maxScore: exam.total_full_score,
+    rank: exam.rank_value,
+    participantCount: exam.participant_count,
+    subjectScores: (byExam.get(exam.id) ?? []).map((item) => ({
+      subject: item.subject,
+      score: item.score,
+      maxScore: item.full_score,
+      rank: item.rank_value,
+      participantCount: item.participant_count,
+    })),
+  }));
 }
 
 export function sumSubjectScores(
