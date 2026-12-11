@@ -3936,16 +3936,23 @@ time,
 }
 
 /* 3. 卷面印章与鼓励纸条 */
+.stamp-bar {
+  margin-bottom: 24px;
+  padding: 22px 24px;
+}
 .stamp-bar__head {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 .stamp-bar__head h2 {
   margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  line-height: 1.3;
 }
 .stamp-bar__head-actions {
   display: inline-flex;
@@ -3954,14 +3961,14 @@ time,
 }
 .stamp-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
   gap: 12px;
 }
 .stamp-card {
   display: flex;
   align-items: flex-start;
-  gap: 12px;
-  padding: 12px 14px;
+  gap: 14px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
@@ -3974,16 +3981,28 @@ time,
 .stamp-seal {
   flex: none;
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  width: 44px;
-  height: 44px;
+  gap: 2px;
+  min-width: 58px;
+  min-height: 58px;
+  padding: 5px 6px;
   border: 2px double currentColor;
   border-radius: 12px;
   font-family: var(--font-display);
-  font-size: 1.25rem;
-  transform: rotate(-5deg);
+  line-height: 1.1;
+  transform: rotate(-4deg);
   transition: transform var(--duration-fast) var(--ease-out);
+}
+.stamp-seal span {
+  font-size: 1.2rem;
+  line-height: 1;
+}
+.stamp-seal small {
+  font-size: .65rem;
+  font-weight: 700;
+  white-space: nowrap;
 }
 .stamp-card--vermilion .stamp-seal { color: var(--danger); }
 .stamp-card--sage .stamp-seal { color: var(--sage); }
@@ -3993,17 +4012,30 @@ time,
 
 .stamp-card__body {
   display: grid;
-  gap: 3px;
+  flex: 1;
+  gap: 6px;
   min-width: 0;
+}
+.stamp-card__body header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
 }
 .stamp-card__body strong {
   color: var(--ink);
   font-size: .88rem;
 }
+.stamp-card__body time {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: .74rem;
+}
 .stamp-card__body p {
   margin: 0;
   color: var(--body-copy);
   font-size: .86rem;
+  line-height: 1.55;
   word-break: break-word;
 }
 .stamp-card__body small {
@@ -4011,8 +4043,8 @@ time,
   font-size: .76rem;
 }
 .stamp-editor {
-  margin-top: 14px;
-  padding-top: 14px;
+  margin-top: 16px;
+  padding-top: 16px;
   border-top: 1px dashed var(--line);
   display: grid;
   gap: 12px;
@@ -4023,12 +4055,10 @@ time,
   gap: 8px;
 }
 .stamp-picker__item {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
-  column-gap: 8px;
+  display: flex;
   align-items: center;
-  padding: 9px 11px;
+  gap: 9px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface);
@@ -4036,8 +4066,8 @@ time,
   transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
 }
 .stamp-picker__item span {
-  grid-row: 1 / span 2;
   font-size: 1.15rem;
+  line-height: 1;
   color: var(--sage);
 }
 .stamp-picker__item--vermilion span { color: var(--danger); }
@@ -4186,13 +4216,24 @@ time,
 
 /* 5. 学科 ROI 战略四象限 */
 .roi-quadrant {
-  margin-top: 20px;
+  margin-top: 24px;
+  padding: 24px 26px;
+}
+.roi-quadrant .section-heading {
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 18px;
+}
+.roi-quadrant .section-heading h2 {
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  line-height: 1.3;
 }
 .roi-priority-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: 7px 14px;
   border-radius: 999px;
   background: var(--sage-soft);
   color: var(--sage-dark);
@@ -4201,7 +4242,7 @@ time,
 .roi-quadrant__layout {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(260px, .9fr);
-  gap: 18px;
+  gap: 20px;
   align-items: start;
 }
 .roi-quadrant__chart svg {
@@ -4248,7 +4289,7 @@ time,
 .roi-bubble--foundation circle { fill: var(--steel); }
 .roi-bubble--stable circle { fill: var(--sage); }
 .roi-bubble text {
-  fill: #fff;
+  fill: var(--ink);
   font-size: 12px;
   font-weight: 700;
   pointer-events: none;
@@ -4268,14 +4309,20 @@ time,
 }
 .roi-card {
   width: 100%;
-  padding: 10px 12px;
+  padding: 13px 15px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
   text-align: left;
   display: grid;
-  gap: 6px;
+  gap: 7px;
   transition: border-color var(--duration-fast) var(--ease-out), background var(--duration-fast) var(--ease-out);
+}
+.roi-card p {
+  margin: 0;
+  color: var(--body-copy);
+  font-size: .82rem;
+  line-height: 1.55;
 }
 .roi-card:hover {
   background: var(--surface-hover);
@@ -4292,14 +4339,18 @@ time,
   gap: 8px;
 }
 .roi-tag {
-  padding: 2px 8px;
+  padding: 3px 9px;
   border-radius: 999px;
   font-size: .72rem;
   font-weight: 600;
 }
+.roi-tag--breakthrough,
 .roi-tag--peach { background: var(--peach-soft); color: var(--peach-ink); }
+.roi-tag--rebound,
 .roi-tag--warning { background: var(--warning-soft); color: var(--warning); }
+.roi-tag--foundation,
 .roi-tag--steel { background: var(--steel-soft); color: var(--steel); }
+.roi-tag--stable,
 .roi-tag--sage { background: var(--sage-soft); color: var(--sage-dark); }
 .roi-card__stats {
   display: flex;
@@ -4312,43 +4363,80 @@ time,
 /* 6. 双人同频与互补工作台 */
 .companion-workspace {
   display: grid;
-  gap: 18px;
+  gap: 20px;
+}
+.companion-controls,
+.companion-radar-panel,
+.companion-pairs-panel {
+  min-width: 0;
+  padding: 24px 26px;
 }
 .companion-controls__row {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 12px 18px;
-  margin-bottom: 12px;
+  gap: 16px 24px;
+  padding-bottom: 18px;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.companion-controls__intro {
+  min-width: 0;
+  flex: 1 1 320px;
+}
+.companion-controls__intro h2 {
+  margin: 0 0 8px;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  line-height: 1.3;
+  letter-spacing: -.01em;
 }
 .companion-controls__summary {
-  margin: 4px 0 0;
-  color: var(--body-copy);
-  font-size: .9rem;
+  margin: 0;
+  color: var(--muted);
+  font-size: .875rem;
+  line-height: 1.65;
 }
 .companion-controls__filters {
-  display: grid;
-  gap: 8px;
-  justify-items: end;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  flex: 0 1 auto;
+}
+.companion-controls__filters .letter-privacy-toggle {
+  line-height: 1.5;
+}
+.companion-controls__filters .letter-privacy-toggle svg {
+  display: inline-block;
+  vertical-align: -2px;
+  margin-inline: 2px;
+}
+.companion-controls .metric-tabs {
+  margin: 0 0 14px;
 }
 .companion-stat-pills {
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
-  margin: 12px 0;
+  gap: 10px 12px;
+  margin: 0 0 18px;
 }
 .companion-stat-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 8px 14px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--surface-soft);
   font-size: .82rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
 }
 .companion-dot {
+  flex: 0 0 auto;
   width: 9px;
   height: 9px;
   border-radius: 50%;
@@ -4360,51 +4448,81 @@ time,
 .companion-radar-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 18px;
+  gap: 20px;
+}
+.companion-radar-panel .section-heading,
+.companion-pairs-panel .section-heading {
+  margin-bottom: 18px;
+}
+.companion-radar-panel .section-heading h2,
+.companion-pairs-panel .section-heading h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-display);
+  font-size: 1.18rem;
+  line-height: 1.3;
+}
+.companion-radar-panel .section-heading h2 svg,
+.companion-pairs-panel .section-heading h2 svg {
+  flex-shrink: 0;
+  color: var(--sage);
 }
 .golden-pair-cards {
   display: grid;
-  gap: 10px;
+  gap: 12px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 .golden-pair-card {
-  padding: 12px 14px;
+  padding: 15px 18px;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
   display: grid;
-  gap: 6px;
+  gap: 8px;
 }
 .golden-pair-card__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 10px;
+}
+.golden-pair-card__head strong {
+  font-size: .95rem;
+  color: var(--ink);
 }
 .golden-pair-card__head span {
-  padding: 2px 8px;
+  flex-shrink: 0;
+  padding: 3px 10px;
   border-radius: 999px;
   background: var(--sage-soft);
   color: var(--sage-dark);
-  font-size: .74rem;
+  font-size: .75rem;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 .golden-pair-card p {
   margin: 0;
   display: flex;
-  align-items: center;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
   color: var(--body-copy);
   font-size: .86rem;
+  line-height: 1.65;
+}
+.golden-pair-card p svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+  color: var(--sage);
 }
 .companion-tags-block {
-  margin-top: 14px;
-  padding-top: 12px;
+  margin-top: 18px;
+  padding-top: 16px;
   border-top: 1px dashed var(--line);
   display: grid;
-  gap: 8px;
+  gap: 10px;
 }
 .companion-tags-block > strong {
   display: inline-flex;
@@ -4412,6 +4530,9 @@ time,
   gap: 6px;
   font-size: .84rem;
   color: var(--ink);
+}
+.companion-tags-block .ai-chip-row {
+  margin-bottom: 0;
 }
 
 /* 7. 回放剧场节点记忆条 */
@@ -4497,8 +4618,18 @@ time,
   .goal-modal__fields {
     grid-template-columns: 1fr;
   }
+  .stamp-bar,
+  .roi-quadrant,
+  .companion-controls,
+  .companion-radar-panel,
+  .companion-pairs-panel {
+    padding: 18px 16px;
+  }
   .companion-controls__filters {
-    justify-items: start;
+    align-items: flex-start;
+  }
+  .companion-stat-pill {
+    border-radius: var(--radius-sm);
   }
 }
 

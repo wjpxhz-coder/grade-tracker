@@ -122,8 +122,8 @@ export function CompanionSection() {
           return lines.join('\n')
         },
       },
-      legend: { top: 4, textStyle: { color: palette.muted } },
-      grid: { left: 48, right: 20, top: 46, bottom: 32 },
+      legend: { top: 4, itemGap: 18, textStyle: { color: palette.muted } },
+      grid: { left: 52, right: 24, top: 58, bottom: 32 },
       xAxis: {
         type: 'time',
         axisLabel: { color: palette.muted },
@@ -132,7 +132,8 @@ export function CompanionSection() {
       yAxis: {
         type: 'value',
         name: '相对基线净变化 (点)',
-        nameTextStyle: { color: palette.muted },
+        nameGap: 16,
+        nameTextStyle: { color: palette.muted, align: 'left' },
         axisLabel: {
           color: palette.muted,
           formatter: (val: number) => `${val > 0 ? '+' : ''}${val}`,
@@ -196,7 +197,7 @@ export function CompanionSection() {
     <section className="companion-workspace" aria-label="双人同频与互补分析">
       <div className="panel companion-controls">
         <div className="companion-controls__row">
-          <div>
+          <div className="companion-controls__intro">
             <p className="eyebrow">非内卷双人视角</p>
             <h2>同频进步曲线 · 各自超越昨天的自己</h2>
             <p className="companion-controls__summary">{dualTrack.companionSummary}</p>
@@ -317,8 +318,10 @@ export function CompanionSection() {
                   </div>
                   <p>
                     <TrendingUp size={14} aria-hidden="true" />
-                    建议 <b>{pair.mentor.display_name}</b>（近期均率 {pair.mentorRate.toFixed(1)}%）带着{' '}
-                    <b>{pair.learner.display_name}</b>（{pair.learnerRate.toFixed(1)}%）一起过错题思路
+                    <span>
+                      建议 <b>{pair.mentor.display_name}</b>（近期均率 {pair.mentorRate.toFixed(1)}%）带着{' '}
+                      <b>{pair.learner.display_name}</b>（{pair.learnerRate.toFixed(1)}%）一起过错题思路
+                    </span>
                   </p>
                 </li>
               ))}
