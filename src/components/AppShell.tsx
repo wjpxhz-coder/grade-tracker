@@ -6,6 +6,7 @@ import { useStudentScope } from '../contexts/StudentScopeContext'
 import { GuardedLink } from './GuardedLink'
 import { ProfileAvatar } from './ProfileAvatar'
 import { PersonSwitch } from './PersonSwitch'
+import { SpaceActivityPopover } from './SpaceActivityPopover'
 
 interface NavIconProps {
   size?: number
@@ -256,7 +257,10 @@ export function AppShell() {
               </div>
             ) : <div className="shell-topbar__title">我们的成长空间</div>}
           </div>
-          <div className="shell-topbar__status"><LockKeyhole size={14} aria-hidden="true" /><span>双人私密空间</span></div>
+          <div className="shell-topbar__right">
+            <SpaceActivityPopover />
+            <div className="shell-topbar__status"><LockKeyhole size={14} aria-hidden="true" /><span>双人私密空间</span></div>
+          </div>
         </header>
         <main id="app-content" className="app-main" tabIndex={-1}>
           <Outlet />

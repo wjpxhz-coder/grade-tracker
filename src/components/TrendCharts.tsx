@@ -1,6 +1,6 @@
 import type { EChartsOption } from 'echarts'
 import { LineChart } from 'echarts/charts'
-import { AriaComponent, DataZoomComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import { AriaComponent, DataZoomComponent, GridComponent, LegendComponent, MarkLineComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import ReactEChartsCoreImport from 'echarts-for-react/lib/core'
@@ -19,7 +19,7 @@ import {
 } from '../lib/score'
 import type { Exam, SubjectScore } from '../types/domain'
 
-echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, AriaComponent, CanvasRenderer])
+echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, DataZoomComponent, MarkLineComponent, AriaComponent, CanvasRenderer])
 
 const ReactEChartsCore = unwrapDefaultExport<typeof ReactEChartsCoreImport>(ReactEChartsCoreImport)
 
@@ -58,6 +58,13 @@ function useMediaQuery(query: string): boolean {
   return matches
 }
 
+export interface GoalTargetLine {
+  score?: number | null
+  scoreRate?: number | null
+  rank?: number | null
+  label?: string
+}
+
 export interface TrendChartsProps {
   exams: Exam[]
   subjectScores: SubjectScore[]
@@ -66,6 +73,7 @@ export interface TrendChartsProps {
   accentKey?: 'sage' | 'peach'
   activeExamId?: string
   onActiveExamChange?: (examId: string | undefined) => void
+  goalTarget?: GoalTargetLine | null
   variant?: 'workspace' | 'compact'
 }
 
@@ -77,6 +85,7 @@ export function TrendCharts({
   accentKey,
   activeExamId,
   onActiveExamChange,
+  goalTarget,
   variant = 'workspace',
 }: TrendChartsProps) {
   const navigate = useNavigate()
@@ -118,12 +127,18 @@ export function TrendCharts({
     const labels = points.map((point) => point.examDate.slice(5).replace('-', '/'))
     const scoreValues = points.map((point) => displayMode === 'percentage' ? point.scoreRate : point.score)
     const rankValues = points.map((point) => point.rank)
+    const goalScoreValue = displayMode === 'percentage'
+      ? (goalTarget?.scoreRate ?? null)
+      : (goalTarget?.score ?? null)
+    const goalRankValue = goalTarget?.rank ?? null
     const scoreAxisBounds = computeScoreAxisBounds(
-      scoreValues,
+      goalScoreValue !== null ? [...scoreValues, goalScoreValue] : scoreValues,
       displayMode,
       points.map((point) => point.maxScore),
     )
-    const rankAxisBounds = computeRankAxisBounds(rankValues)
+    const rankAxisBounds = computeRankAxisBounds(
+      goalRankValue !== null ? [...rankValues, goalRankValue] : rankValues,
+    )
     const scoreAreaGradient = new echarts.graphic.LinearGradient(0, 0, 0, 1, [
       { offset: 0, color: withAlpha(resolvedAccent, resolvedTheme === 'dark' ? 0.28 : 0.22) },
       { offset: 1, color: withAlpha(resolvedAccent, 0.02) },
@@ -266,6 +281,26 @@ export function TrendCharts({
               fontWeight: 700,
             },
           },
+          ...(goalScoreValue !== null ? {
+            markLine: {
+              silent: true,
+              symbol: ['none', 'none'],
+              lineStyle: {
+                color: resolvedAccent,
+                type: 'dashed',
+                width: 1.5,
+                opacity: 0.78,
+              },
+              label: {
+                position: 'insideEndTop',
+                color: resolvedAccent,
+                fontSize: 11,
+                fontWeight: 600,
+                formatter: `${goalTarget?.label ? `${goalTarget.label} ` : '目标 '}${goalScoreValue}${displayMode === 'percentage' ? '%' : '分'}`,
+              },
+              data: [{ yAxis: goalScoreValue }],
+            },
+          } : {}),
           data: scoreValues.map((value, index) => {
             const isActive = points[index].examId === activeExamId
             return {
@@ -311,6 +346,26 @@ export function TrendCharts({
               fontWeight: 700,
             },
           },
+          ...(goalRankValue !== null ? {
+            markLine: {
+              silent: true,
+              symbol: ['none', 'none'],
+              lineStyle: {
+                color: rankAccent,
+                type: 'dashed',
+                width: 1.5,
+                opacity: 0.72,
+              },
+              label: {
+                position: 'insideEndBottom',
+                color: rankAccent,
+                fontSize: 11,
+                fontWeight: 600,
+                formatter: `目标 第${goalRankValue}名`,
+              },
+              data: [{ yAxis: goalRankValue }],
+            },
+          } : {}),
           data: points.map((point) => {
             const isActive = point.examId === activeExamId
             return {
@@ -323,7 +378,7 @@ export function TrendCharts({
         },
       ],
     }
-  }, [activeExamId, chartTheme, displayMode, isCompactViewport, metric, points, prefersReducedMotion, rankAccent, resolvedAccent, resolvedTheme])
+  }, [activeExamId, chartTheme, displayMode, goalTarget, isCompactViewport, metric, points, prefersReducedMotion, rankAccent, resolvedAccent, resolvedTheme])
 
   if (points.length === 0 || !option) {
     return <div className="chart-empty"><span>还没有{METRIC_LABELS[metric]}数据</span><p>添加一次考试后，成长曲线会从这里开始。</p></div>

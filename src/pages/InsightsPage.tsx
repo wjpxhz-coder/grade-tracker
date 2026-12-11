@@ -9,12 +9,14 @@ import {
   Feather,
   Filter,
   Flame,
+  HeartHandshake,
   Printer,
   ShieldAlert,
   Sparkles,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
+import { CompanionSection } from '../components/CompanionSection'
 import { ErrorState } from '../components/ErrorState'
 import { GrowthLetterSection } from '../components/GrowthLetterSection'
 import { PageHeader } from '../components/PageHeader'
@@ -40,7 +42,9 @@ export function InsightsPage() {
   const queryClient = useQueryClient()
   const [searchParams, setSearchParams] = useSearchParams()
 
-  const activeTab = searchParams.get('tab') === 'letter' ? 'letter' : 'atlas'
+  const tabParam = searchParams.get('tab')
+  const activeTab =
+    tabParam === 'letter' ? 'letter' : tabParam === 'companion' ? 'companion' : 'atlas'
   const [geneFilter, setGeneFilter] = useState<MistakeGeneKey | 'all'>('all')
   const [subjectFilter, setSubjectFilter] = useState<SubjectCode | 'unassigned' | 'all'>('all')
   const [statusFilter, setStatusFilter] = useState<'unresolved' | 'all' | 'resolved'>('unresolved')
@@ -132,9 +136,21 @@ export function InsightsPage() {
           <Feather size={16} aria-hidden="true" />
           AI 阶段成长来信
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'companion'}
+          className={activeTab === 'companion' ? 'is-active' : ''}
+          onClick={() => setSearchParams({ tab: 'companion' }, { replace: true })}
+        >
+          <HeartHandshake size={16} aria-hidden="true" />
+          双人同频与互补
+        </button>
       </div>
 
-      {activeTab === 'letter' ? (
+      {activeTab === 'companion' ? (
+        <CompanionSection />
+      ) : activeTab === 'letter' ? (
         <GrowthLetterSection
           studentId={targetStudentId}
           studentName={studentName}
