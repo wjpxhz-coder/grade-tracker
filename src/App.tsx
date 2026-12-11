@@ -24,15 +24,15 @@ const TrashPage = lazy(() => import('./pages/TrashPage').then((m) => ({ default:
 
 const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { staleTime: 30_000, retry: 1, refetchOnWindowFocus: false },
+    queries: { staleTime: 30_000, gcTime: 30 * 60_000, retry: 1, refetchOnWindowFocus: false },
     mutations: { retry: 0 },
   },
 })
 
 function ProtectedLayout() {
-  const { user, profile, membership, loading, configured, refreshIdentity } = useAuth()
+  const { user, profile, membership, loading, configured, isOfflineReadOnly, refreshIdentity } = useAuth()
   if (loading) return <LoadingScreen />
-  if (!configured || !user) return <Navigate to="/login" replace />
+  if (!configured || (!user && !isOfflineReadOnly)) return <Navigate to="/login" replace />
   if (!profile || !membership) {
     return (
       <main className="identity-gate">

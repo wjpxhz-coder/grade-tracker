@@ -88,4 +88,39 @@ describe("ZIP and export helpers", () => {
       "下次认真验算。",
     );
   });
+
+  it("writes schemaVersion 2 manifest counts and threaded reply reflections markdown", async () => {
+    const result = await buildDataExportArchive({
+      schemaVersion: 2,
+      exportedAt: new Date("2026-12-11T08:00:00.000Z"),
+      data: { exams: [], aiAttachmentInsights: [] },
+      manifestCounts: { exams: 3, ai_attachment_insights: 5 },
+      reflections: [
+        {
+          id: "n-1",
+          examName: "月考",
+          authorName: "小芽",
+          createdAt: "2026-12-10T10:00:00Z",
+          content: "数学函数手感回来了。",
+          stamps: ["★ 闪亮之星：继续保持"],
+        },
+        {
+          id: "n-2",
+          parentNoteId: "n-1",
+          examName: "月考",
+          authorName: "暖墨",
+          createdAt: "2026-12-10T11:00:00Z",
+          content: "压轴第二问拆解得太漂亮啦。",
+        },
+      ],
+    });
+
+    const files = await readStoredZip(result.blob);
+    const manifest = JSON.parse(new TextDecoder().decode(files.get("manifest.json")!));
+    const md = new TextDecoder().decode(files.get("notes/reflections.md")!);
+    expect(manifest.schema_version).toBe(2);
+    expect(manifest.counts).toEqual({ exams: 3, ai_attachment_insights: 5 });
+    expect(md).toContain("伴侣印章：★ 闪亮之星：继续保持");
+    expect(md).toContain("> **回复（暖墨 · 2026-12-10T11:00:00Z）**：压轴第二问拆解得太漂亮啦。");
+  });
 });

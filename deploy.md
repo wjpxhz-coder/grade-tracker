@@ -5,11 +5,11 @@
 ## 1. 本地校验
 在本地完成代码修改后，先验证：
 ```bash
-npm run typecheck && npm test -- --run && npm run build
+npm run typecheck && npm test && npm run build
 ```
 或者分步运行：
 1. **类型检查**：`npm run typecheck`
-2. **运行测试**：`npm test -- --run`
+2. **运行测试**：`npm test`
 3. **本地构建**：`npm run build`
 
 ## 2. 敏感信息检查
@@ -36,20 +36,20 @@ git push -u origin <your-branch-name>
 git push -u origin codex/warm-ink-ui
 ```
 
-## 6. 创建合并请求 (PR)
-在 GitHub 上创建一个指向主分支 `main` 的 PR。
+## 6. 创建合并请求 (PR) 与 CI 门禁
+在 GitHub 上创建一个指向主分支 `main` 的 PR。推送及打开 PR 会自动触发 `PR Quality Check`（`.github/workflows/ci.yml`）执行 `typecheck`、`test` 与 `build` 核查。
 > **注意**：仅推送分支或创建草稿（Draft）PR 不会更新网页。
 
 ## 7. 合并到 main 分支
-确认 PR 可合并后，合并进 `main`。
+确认 PR CI 检查通过且可合并后，合并进 `main`。
 
 ## 8. GitHub Actions 自动部署
-GitHub Actions 监听到 `main` 更新，自动执行：
-安装依赖 → 类型检查 → 测试 → 构建 → 上传 Pages 产物 → 发布 GitHub Pages
+GitHub Actions（`.github/workflows/deploy.yml`）监听到 `main` 更新，自动执行：
+安装依赖 → 类型检查 → 测试 → 构建（`VITE_BASE_PATH=/`）→ 上传 Pages 产物 → 发布 GitHub Pages
 
 ## 9. 验证部署
-等待部署工作流显示成功后，访问：
-👉 [https://chengji.kdns.fr/](https://chengji.kdns.fr/)（或备用 [https://wjpxhz-coder.github.io/grade-tracker/](https://wjpxhz-coder.github.io/grade-tracker/)）
+等待部署工作流显示成功后，访问线上主站点：
+👉 [https://chengji.kdns.fr/](https://chengji.kdns.fr/)
 
 ## 10. 清除缓存
 若仍看到旧页面，浏览器使用 `Ctrl + F5` 强制刷新，避开缓存。

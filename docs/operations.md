@@ -19,22 +19,22 @@ Supabase 的数据库备份只包含 Storage 元数据，不包含实际图片�
 
 推荐每月一次、重大改动前一次：
 
-1. 在网站设置页执行“一键导出”。
-2. 确认 ZIP 能正常解压，且包含 `schema_version`、JSON、CSV、心得、附件清单和图片目录；图片较多时会生成多个带 `part-N-of-M` 的分卷，必须一起保存。
-3. 抽查至少一场考试：分数、分科、心得和图片均能对应。
+1. 在网站设置页执行“一键导出”（Schema v2 已启用分页全量拉取，涵盖 13 类业务/AI/审计数据及有权读取的全部原图）。
+2. 确认 ZIP 能正常解压，且包含 `manifest.json`（含各类数量汇总）、`data.json`、完整列头的 `csv/*.csv`、分层心得 `notes/reflections.md`、附件清单和图片目录；图片较多时会生成多个带 `part-N-of-M` 的分卷，必须一起保存。
+3. 如需验证恢复或迁移数据，可在设置页「数据恢复与批量导入」中打开「ZIP / JSON 备份恢复」进行无损预检测试（重复记录会自动跳过，不会覆盖现有数据）。
 4. 将 ZIP（包括全部分卷）复制到两个不同位置，其中至少一个不与当前电脑同步删除。
 5. 记录导出日期和文件校验值；不要把导出包提交到 GitHub。
 
-本项目的无 Docker 部署流程不包含 Supabase CLI `db dump`；该命令还需要单独准备容器环境，并且 schema 与业务数据要分别导出。当前 MVP 以网站生成的完整 ZIP 或完整分卷组作为主要离线备份；免费层尤其应自行定期导出，删除整个 Supabase 项目也会永久删除平台侧备份。
+本项目的无 Docker 部署流程不包含 Supabase CLI `db dump`；当前系统以网站生成的完整 Schema v2 ZIP 分卷组配合设置页双向恢复/CSV 导入作为核心灾备闭环；免费层尤其应自行定期导出，删除整个 Supabase 项目也会永久删除平台侧备份。
 
 参考：[Supabase Database Backups](https://supabase.com/docs/guides/platform/backups)。
 
 ## 回收站与永久清理
 
-- 普通删除只做软删除，项目在回收站保留 30 天；期间双方可以恢复有权访问的共享记录。
-- 每日 Cron 永久清除超过保留期的考试、图片、心得及其相关审计快照。清理顺序先删除 Storage 中的实际图片，再删除数据库记录；超过 24 小时且没有元数据引用的上传残留也会回收。
+- 普通删除只做软删除，项目在回收站保留 30 天；期间双方可在回收站恢复或手动触发**立即永久清除**（`permanently_delete_exam/attachment/note`，会同步移除对应 Storage 对象）。
+- 每日 Cron 永久清除超过保留期的考试、图片、心得及其相关审计快照。清理顺序先删除 Storage 中的实际图片，再删除数据库记录；超过 24 小时且没有元数据引用的上传残留与陈旧孤儿头像（`list_stale_orphan_avatars`）也会一并回收。
 - 每月在 Dashboard 的 Integrations > Cron 查看最近运行状态；出现失败时，在修复前不要手动删除数据库中的附件元数据。
-- 回收站不是备份。超过 30 天的记录和图片无法依靠应用恢复。
+- 回收站不是备份。超过 30 天的记录或手动彻底清除的数据无法依靠应用恢复。
 
 可用以下只读 SQL 查看近期任务结果（表结构由 `pg_cron` 提供）：
 
@@ -45,9 +45,10 @@ order by start_time desc
 limit 20;
 ```
 
-## 手动重置口令
+## 自助修改与管理员重置口令
 
-账号使用专用的非个人/合成邮箱标识，不依赖邮件恢复。忘记口令时由持有 secret key 的管理员在本机重置，不能通过网页前端或数据库表直接修改密码。
+- **已登录自助改密**：用户在「设置 > 账号安全 · 修改口令」中验证当前口令后可直接更换新口令（≥ 8 位，需保持联网，内部调用 `supabase.auth.updateUser`）。
+- **忘记口令时管理员重置**：账号使用专用的非个人/合成邮箱标识，不依赖邮件恢复。忘记口令时由持有 secret key 的管理员在本机重置：
 
 1. 在 Supabase Dashboard 的 Authentication > Users 中确认目标账号和登录别名。
 2. 在管理员电脑更新 `.env.local` 中该账号的 `COUPLE_USER_1_PASSWORD` 或 `COUPLE_USER_2_PASSWORD`，使用新的长随机口令。
@@ -61,6 +62,11 @@ limit 20;
 5. 将新口令保存进密码管理器，并从终端历史、临时笔记和剪贴板中清除。
 
 Supabase Admin API 的密码更新必须只在可信服务端或本机环境执行；官方明确禁止在浏览器暴露 `service_role`。参考：[Admin `updateUserById`](https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid)。
+
+## AI Edge Functions 与配额运维
+
+- 3 个 AI 函数（`analyze-exam-images`、`scan-exam-scores`、`generate-growth-letter`）共用 `NEWAPI_BASE_URL`、`NEWAPI_API_KEY`、`NEWAPI_API_MODE`、`AI_ANALYSIS_ALLOWED_ORIGINS` 与 `AI_ANALYSIS_DAILY_LIMIT`（每日限额默认 30 次，状态存在 `ai_analysis_rate_limits` 表中）。
+- 若报 `origin_not_allowed`，检查 `AI_ANALYSIS_ALLOWED_ORIGINS` 是否包含当前域名 `https://chengji.kdns.fr`；若报 `daily_rate_limited`，属于单日限额防刷保护生效。
 
 ## 发布与故障处理
 
