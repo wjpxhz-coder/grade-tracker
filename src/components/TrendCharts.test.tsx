@@ -204,4 +204,24 @@ describe('TrendCharts', () => {
     expect(colors).toHaveLength(2)
     expect(colors[0]).not.toBe(colors[1])
   })
+
+  it('draws dashed goal markLine when goalTarget is provided without adding a third series', () => {
+    render(
+      <MemoryRouter>
+        <TrendCharts
+          exams={[mockExam]}
+          subjectScores={mockScores}
+          metric="total"
+          goalTarget={{ score: 630, scoreRate: 84, rank: 20, label: '冲刺目标' }}
+        />
+      </MemoryRouter>,
+    )
+
+    const option = capturedOption as {
+      series?: Array<{ markLine?: { data?: Array<{ yAxis?: number }> } }>
+    }
+    expect(option.series).toHaveLength(2)
+    expect(option.series?.[0].markLine?.data?.[0]?.yAxis).toBe(630)
+    expect(option.series?.[1].markLine?.data?.[0]?.yAxis).toBe(20)
+  })
 })

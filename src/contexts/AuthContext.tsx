@@ -137,3 +137,7 @@ export function useAuth(): AuthContextValue {
   if (!context) throw new Error('useAuth must be used inside AuthProvider')
   return context
 }
+
+export function useOptionalAuth(): AuthContextValue | null {
+  return useContext(AuthContext)
+}

@@ -9,14 +9,21 @@ import type {
   AttachmentCategory,
   AuditEvent,
   Exam,
+  ExamCountdown,
+  ExamCountdownInput,
   ExamInput,
   ExamNote,
+  ExamStamp,
+  ExamStampType,
   ExamWithRelations,
   GenerateGrowthLetterResult,
   GrowthLetterPeriodKey,
   LoginProfile,
   Profile,
   ScannedExamScoresResult,
+  SpaceActivityItem,
+  SpaceGoal,
+  SpaceGoalInput,
   SpaceMember,
   SpaceSettings,
   StorageUsage,
@@ -274,24 +281,27 @@ export async function listSubjectScores(examIds?: string[]): Promise<SubjectScor
 }
 
 export async function getExamDetails(examId: string): Promise<ExamWithRelations> {
-  const [examResult, subjectsResult, notesResult, attachmentsResult, auditResult] = await Promise.all([
+  const [examResult, subjectsResult, notesResult, attachmentsResult, auditResult, stampsResult] = await Promise.all([
     supabase.from('exams').select('*').eq('id', examId).single(),
     supabase.from('subject_scores').select('*').eq('exam_id', examId).order('subject'),
     supabase.from('exam_notes').select('*').eq('exam_id', examId).is('deleted_at', null).order('created_at'),
     supabase.from('attachments').select('*').eq('exam_id', examId).is('deleted_at', null).order('page_order'),
     supabase.from('audit_events').select('*').eq('exam_id', examId).order('created_at', { ascending: false }).limit(50),
+    supabase.from('exam_stamps').select('*').eq('exam_id', examId).order('created_at'),
   ])
   if (examResult.error) fail('无法读取考试详情', examResult.error)
   if (subjectsResult.error) fail('无法读取分科成绩', subjectsResult.error)
   if (notesResult.error) fail('无法读取心得', notesResult.error)
   if (attachmentsResult.error) fail('无法读取图片', attachmentsResult.error)
   if (auditResult.error) fail('无法读取修改记录', auditResult.error)
+  if (stampsResult.error) fail('无法读取印章寄语', stampsResult.error)
   return {
     ...(examResult.data as Exam),
     subject_scores: (subjectsResult.data ?? []) as SubjectScore[],
     exam_notes: (notesResult.data ?? []) as ExamNote[],
     attachments: (attachmentsResult.data ?? []) as Attachment[],
     audit_events: (auditResult.data ?? []) as AuditEvent[],
+    stamps: (stampsResult.data ?? []) as ExamStamp[],
   }
 }
 
@@ -528,10 +538,20 @@ export async function restoreExam(exam: Pick<Exam, 'id' | 'version'>): Promise<E
   return (Array.isArray(data) ? data[0] : data) as Exam
 }
 
-export async function addNote(examId: string, authorId: string, content: string): Promise<ExamNote> {
+export async function addNote(
+  examId: string,
+  authorId: string,
+  content: string,
+  parentNoteId?: string | null,
+): Promise<ExamNote> {
   const { data, error } = await supabase
     .from('exam_notes')
-    .insert({ exam_id: examId, author_id: authorId, content: content.trim() })
+    .insert({
+      exam_id: examId,
+      author_id: authorId,
+      content: content.trim(),
+      ...(parentNoteId ? { parent_note_id: parentNoteId } : {}),
+    })
     .select('*')
     .single()
   if (error) fail('添加心得失败', error)
@@ -547,6 +567,179 @@ export async function updateNote(noteId: string, content: string): Promise<ExamN
     .single()
   if (error) fail('修改心得失败', error)
   return data as ExamNote
+}
+
+export async function upsertExamStamp(options: {
+  examId: string
+  authorId: string
+  stampType: ExamStampType
+  message?: string | null
+}): Promise<ExamStamp> {
+  const { data, error } = await supabase
+    .from('exam_stamps')
+    .upsert({
+      exam_id: options.examId,
+      author_id: options.authorId,
+      stamp_type: options.stampType,
+      message: options.message?.trim() || null,
+    }, { onConflict: 'exam_id,author_id' })
+    .select('*')
+    .single()
+  if (error) fail('保存印章寄语失败', error)
+  return data as ExamStamp
+}
+
+export async function deleteExamStamp(examId: string, authorId: string): Promise<void> {
+  const { error } = await supabase
+    .from('exam_stamps')
+    .delete()
+    .eq('exam_id', examId)
+    .eq('author_id', authorId)
+  if (error) fail('撤回印章失败', error)
+}
+
+export async function listExamNotesBatch(examIds: string[]): Promise<ExamNote[]> {
+  if (examIds.length === 0) return []
+  const { data, error } = await supabase
+    .from('exam_notes')
+    .select('*')
+    .in('exam_id', examIds)
+    .is('deleted_at', null)
+    .order('created_at', { ascending: true })
+  if (error) fail('无法读取考试心得汇总', error)
+  return (data ?? []) as ExamNote[]
+}
+
+export async function listExamStampsBatch(examIds: string[]): Promise<ExamStamp[]> {
+  if (examIds.length === 0) return []
+  const { data, error } = await supabase
+    .from('exam_stamps')
+    .select('*')
+    .in('exam_id', examIds)
+    .order('created_at', { ascending: true })
+  if (error) fail('无法读取印章寄语汇总', error)
+  return (data ?? []) as ExamStamp[]
+}
+
+export async function listSpaceGoals(spaceId: string): Promise<SpaceGoal[]> {
+  const { data, error } = await supabase
+    .from('space_goals')
+    .select('*')
+    .eq('space_id', spaceId)
+  if (error) fail('无法读取目标设置', error)
+  return (data ?? []) as SpaceGoal[]
+}
+
+export async function upsertSpaceGoal(input: SpaceGoalInput): Promise<SpaceGoal> {
+  const { data, error } = await supabase
+    .from('space_goals')
+    .upsert({
+      space_id: input.space_id,
+      student_id: input.student_id,
+      metric: input.metric,
+      target_score: input.target_score,
+      target_score_rate: input.target_score_rate,
+      target_rank: input.target_rank ?? null,
+      note: input.note?.trim() || null,
+      updated_by: input.updated_by,
+    }, { onConflict: 'space_id,student_id,metric' })
+    .select('*')
+    .single()
+  if (error) fail('保存目标失败', error)
+  return data as SpaceGoal
+}
+
+export async function deleteSpaceGoal(goalId: string): Promise<void> {
+  const { error } = await supabase
+    .from('space_goals')
+    .delete()
+    .eq('id', goalId)
+  if (error) fail('删除目标失败', error)
+}
+
+export async function listExamCountdowns(spaceId: string): Promise<ExamCountdown[]> {
+  const { data, error } = await supabase
+    .from('exam_countdowns')
+    .select('*')
+    .eq('space_id', spaceId)
+    .order('is_pinned', { ascending: false })
+    .order('target_date', { ascending: true })
+  if (error) fail('无法读取考试倒计时', error)
+  return (data ?? []) as ExamCountdown[]
+}
+
+export async function saveExamCountdown(input: ExamCountdownInput): Promise<ExamCountdown> {
+  if (input.id) {
+    const { data, error } = await supabase
+      .from('exam_countdowns')
+      .update({
+        title: input.title.trim(),
+        target_date: input.target_date,
+        note: input.note?.trim() || null,
+        is_pinned: Boolean(input.is_pinned),
+        updated_by: input.actor_id,
+      })
+      .eq('id', input.id)
+      .select('*')
+      .single()
+    if (error) fail('更新倒计时失败', error)
+    return data as ExamCountdown
+  }
+  const { data, error } = await supabase
+    .from('exam_countdowns')
+    .insert({
+      space_id: input.space_id,
+      title: input.title.trim(),
+      target_date: input.target_date,
+      note: input.note?.trim() || null,
+      is_pinned: Boolean(input.is_pinned),
+      created_by: input.actor_id,
+      updated_by: input.actor_id,
+    })
+    .select('*')
+    .single()
+  if (error) fail('添加倒计时失败', error)
+  return data as ExamCountdown
+}
+
+export async function deleteExamCountdown(countdownId: string): Promise<void> {
+  const { error } = await supabase
+    .from('exam_countdowns')
+    .delete()
+    .eq('id', countdownId)
+  if (error) fail('删除倒计时失败', error)
+}
+
+export async function listRecentSpaceActivity(spaceId: string, limit = 40): Promise<SpaceActivityItem[]> {
+  const { data, error } = await supabase
+    .from('audit_events')
+    .select('*')
+    .eq('space_id', spaceId)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) fail('无法读取空间动态', error)
+  const events = (data ?? []) as AuditEvent[]
+  const examIds = [...new Set(events.map((item) => item.exam_id).filter((id): id is string => Boolean(id)))]
+  const examMap = new Map<string, { title: string; exam_date: string; deleted_at: string | null }>()
+  if (examIds.length > 0) {
+    const { data: examRows } = await supabase
+      .from('exams')
+      .select('id, title, exam_date, deleted_at')
+      .in('id', examIds)
+    for (const row of (examRows ?? []) as Array<{ id: string; title: string; exam_date: string; deleted_at: string | null }>) {
+      examMap.set(row.id, { title: row.title, exam_date: row.exam_date, deleted_at: row.deleted_at })
+    }
+  }
+  return events.map((event) => {
+    const meta = event.exam_id ? examMap.get(event.exam_id) : undefined
+    return {
+      ...event,
+      id: String(event.id),
+      exam_title: meta?.title ?? null,
+      exam_date: meta?.exam_date ?? null,
+      exam_deleted_at: meta?.deleted_at ?? null,
+    }
+  })
 }
 
 export async function deleteNote(noteId: string): Promise<void> {

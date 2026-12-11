@@ -135,7 +135,7 @@ describe('DashboardPage', () => {
     expect(dataPointsBtn).toHaveClass('trend-datapoints-btn')
   })
 
-  it('greets the selected student scope according to the time of day', () => {
+  it('greets the signed-in user and notes when viewing the partner scope', () => {
     const selectedProfile: Profile = {
       id: 'student-2',
       display_name: '小蛇',
@@ -162,12 +162,13 @@ describe('DashboardPage', () => {
     try {
       hoursSpy.mockReturnValue(20)
       const { unmount } = render(<MemoryRouter><DashboardPage /></MemoryRouter>)
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('晚上好，小蛇')
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('晚上好，小溪')
+      expect(screen.getByText(/正在并肩查看 小蛇 的成长手账/)).toBeInTheDocument()
       unmount()
 
       hoursSpy.mockReturnValue(9)
       render(<MemoryRouter><DashboardPage /></MemoryRouter>)
-      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('早上好，小蛇')
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('早上好，小溪')
     } finally {
       hoursSpy.mockRestore()
     }

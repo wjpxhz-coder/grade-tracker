@@ -104,3 +104,8 @@ export function useToast(): ToastContextValue {
   if (!context) throw new Error('useToast must be used inside ToastProvider')
   return context
 }
+
+export function useOptionalToast(): ToastContextValue {
+  const context = useContext(ToastContext)
+  return useMemo(() => context ?? { showToast: () => {} }, [context])
+}

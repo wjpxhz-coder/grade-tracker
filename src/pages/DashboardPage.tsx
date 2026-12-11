@@ -3,6 +3,7 @@ import {
   BookOpenCheck,
   CalendarDays,
   Dna,
+  HeartHandshake,
   Play,
   Plus,
   TrendingUp,
@@ -11,9 +12,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ErrorState } from '../components/ErrorState'
+import { GoalCountdownStrip } from '../components/GoalCountdownStrip'
 import { PageHeader } from '../components/PageHeader'
 import { PageSkeleton } from '../components/PageSkeleton'
-import { METRIC_LABELS, TrendCharts } from '../components/TrendCharts'
+import { SubjectRoiQuadrant } from '../components/SubjectRoiQuadrant'
+import { METRIC_LABELS, TrendCharts, type GoalTargetLine } from '../components/TrendCharts'
 import { useAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { useExamData } from '../hooks/useExamData'
@@ -84,6 +87,7 @@ export function DashboardPage() {
   const { studentId, selectedProfile } = useStudentScope()
   const [metric, setMetric] = useState<TrendMetric>('total')
   const [activeExamId, setActiveExamId] = useState<string>()
+  const [goalTarget, setGoalTarget] = useState<GoalTargetLine | null>(null)
   const autoSwitchedStudentRef = useRef<string>('')
   const { exams, subjectScores, isLoading, error, refetch } = useExamData(studentId)
   const insights = useMemo(
@@ -155,12 +159,18 @@ export function DashboardPage() {
   const scoreTone = toneForDelta(scoreDelta)
   const rankTone = toneForDelta(rankPercentileDelta ?? rankDelta)
 
+  const latestMetricPoint = recentMetricExams[0] ? metricPoints.get(recentMetricExams[0].id) : undefined
+  const isViewingPartner = Boolean(selectedProfile && profile && selectedProfile.id !== profile.id)
+  const greetingName = profile?.display_name ?? selectedProfile?.display_name ?? '你'
+
   return (
     <div className="page dashboard-page">
       <PageHeader
         eyebrow="成长总览"
-        title={`${getGreeting()}，${selectedProfile?.display_name ?? profile?.display_name ?? '你'}`}
-        description="每一次考试都是一页，不急着定义好坏，只诚实记录变化。"
+        title={`${getGreeting()}，${greetingName}`}
+        description={isViewingPartner
+          ? `正在并肩查看 ${selectedProfile!.display_name} 的成长手账 · 不急着定义好坏，只诚实记录变化。`
+          : '每一次考试都是一页，不急着定义好坏，只诚实记录变化。'}
         actions={<Link className="button button--primary" to="/exams/new"><Plus size={17} />添加考试</Link>}
       />
       <section className="insight-strip" aria-label="最近成绩摘要">
@@ -189,6 +199,15 @@ export function DashboardPage() {
         </div>
       </section>
 
+      <GoalCountdownStrip
+        studentId={studentId || profile?.id || ''}
+        studentName={selectedProfile?.display_name ?? profile?.display_name ?? '成员'}
+        metric={metric}
+        latestScore={latestMetricPoint?.score}
+        latestScoreRate={latestMetricPoint?.scoreRate}
+        onGoalTargetChange={setGoalTarget}
+      />
+
       <section className="dashboard-workspace" aria-labelledby="trend-heading">
         <div className="dashboard-workspace__chart">
           <div className="section-heading">
@@ -212,6 +231,14 @@ export function DashboardPage() {
               >
                 <Dna size={14} aria-hidden="true" />
                 <span>错题复盘</span>
+              </Link>
+              <Link
+                to="/insights?tab=companion"
+                className="trend-datapoints-btn"
+                title="查看双人同频进步曲线与强弱科互补雷达"
+              >
+                <HeartHandshake size={14} aria-hidden="true" />
+                <span>双人同频</span>
               </Link>
               <button
                 type="button"
@@ -244,6 +271,7 @@ export function DashboardPage() {
             accentKey={selectedProfile?.color_key === 'peach' ? 'peach' : 'sage'}
             activeExamId={activeExamId}
             onActiveExamChange={setActiveExamId}
+            goalTarget={goalTarget}
             variant="workspace"
           />
         </div>
@@ -278,6 +306,13 @@ export function DashboardPage() {
           )}
         </aside>
       </section>
+
+      <SubjectRoiQuadrant
+        exams={exams}
+        subjectScores={subjectScores}
+        activeMetric={metric}
+        onSelectSubject={(subject) => setMetric(subject)}
+      />
     </div>
   )
 }

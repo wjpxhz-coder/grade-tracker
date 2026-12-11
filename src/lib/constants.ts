@@ -1,4 +1,4 @@
-import type { AttachmentCategory, GrowthLetterPeriodKey } from '../types/domain'
+import type { AttachmentCategory, ExamStampType, GrowthLetterPeriodKey } from '../types/domain'
 import type { SubjectCode } from './score'
 
 export const SUBJECT_LABELS: Record<SubjectCode, string> = {
@@ -51,3 +51,18 @@ export const PROFILE_ACCENTS: Record<string, string> = {
   sage: '#4f7c6a',
   peach: '#c57c5d',
 }
+
+export const EXAM_STAMP_OPTIONS: Array<{
+  type: ExamStampType
+  label: string
+  caption: string
+  glyph: string
+  tone: 'vermilion' | 'sage' | 'amber' | 'steel'
+}> = [
+  { type: 'flower', label: '小红花', caption: '认真订正，值得肯定', glyph: '❀', tone: 'vermilion' },
+  { type: 'star', label: '闪亮之星', caption: '发挥稳健，状态在线', glyph: '★', tone: 'amber' },
+  { type: 'rocket', label: '稳步跃升', caption: '进步看得见，继续向前', glyph: '▲', tone: 'sage' },
+  { type: 'hug', label: '暖心抱抱', caption: '起伏很正常，我在旁边', glyph: '♡', tone: 'vermilion' },
+  { type: 'medal', label: '突破勋章', caption: '攻克难点，值得纪念', glyph: '◈', tone: 'steel' },
+  { type: 'sparkle', label: '灵感时刻', caption: '找到手感了，记住这种节奏', glyph: '✦', tone: 'amber' },
+]

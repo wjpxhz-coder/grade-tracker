@@ -1,5 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, CalendarDays, Edit3, History, ImagePlus, LoaderCircle, LockKeyhole, MessageSquarePlus, PanelRightOpen, RotateCcw, Trash2, Upload, Users, X } from 'lucide-react'
+import {
+  ArrowLeft,
+  CalendarDays,
+  CornerDownRight,
+  Download,
+  Edit3,
+  History,
+  ImagePlus,
+  LoaderCircle,
+  LockKeyhole,
+  MessageSquarePlus,
+  PanelRightOpen,
+  Printer,
+  Reply,
+  RotateCcw,
+  Trash2,
+  Upload,
+  Users,
+  X,
+} from 'lucide-react'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useNavigate, useParams } from 'react-router-dom'
@@ -7,6 +26,7 @@ import { AiImageAnalysisPanel } from '../components/AiImageAnalysisPanel'
 import { AttachmentTile } from '../components/AttachmentTile'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { ErrorState } from '../components/ErrorState'
+import { ExamStampBar } from '../components/ExamStampBar'
 import { PageSkeleton } from '../components/PageSkeleton'
 import { PaperCorrectionWorkbench } from '../components/PaperCorrectionWorkbench'
 import { ProfileAvatar } from '../components/ProfileAvatar'
@@ -16,6 +36,7 @@ import {
   addNote,
   analyzeExamImages,
   createBatchAttachmentUrls,
+  deleteExamStamp,
   deleteNote,
   getExamDetails,
   listAiAttachmentInsights,
@@ -28,41 +49,16 @@ import {
   softDeleteExam,
   updateNote,
   uploadExamImage,
+  upsertExamStamp,
 } from '../lib/api'
-import { ATTACHMENT_CATEGORY_LABELS, SUBJECT_LABELS } from '../lib/constants'
+import { describeAuditEvent, extractAuditFieldDiffs } from '../lib/auditDiff'
+import { ATTACHMENT_CATEGORY_LABELS, EXAM_STAMP_OPTIONS, SUBJECT_LABELS } from '../lib/constants'
 import { formatDate, formatDateTime, formatScore } from '../lib/format'
 import { deriveComparableExamInsights, type ComparableExamInsight } from '../lib/insights'
 import { computeMistakeFingerprint, selectPreferredInsights } from '../lib/mistakeAtlas'
+import { buildExamReviewPosterModel, exportCanvasPng, renderExamReviewPosterCanvas } from '../lib/posterExport'
 import { calculateRankPercentile, calculateScoreRate, type SubjectCode } from '../lib/score'
-import type { AiAttachmentInsight, Attachment, AttachmentCategory, AuditEvent, ExamNote, Profile } from '../types/domain'
-
-const AUDIT_FIELD_LABELS: Record<string, string> = {
-  title: '名称', exam_date: '日期', kind: '类型', primary_subject: '科目',
-  total_score: '分数', total_full_score: '满分', rank_value: '排名',
-  participant_count: '参考人数', visibility: '可见范围', academic_year: '学年',
-  term: '学期', category: '分类',
-}
-
-function auditDescription(event: AuditEvent): string {
-  const changes = event.changes as { old?: Record<string, unknown>; new?: Record<string, unknown> } | null
-  const oldData = changes?.old ?? {}
-  const newData = changes?.new ?? {}
-  if (event.entity_type === 'exam') {
-    if (event.action === 'create') return '创建了这场考试'
-    if (event.action === 'delete') return '将考试移入了回收站'
-    if (event.action === 'restore') return '恢复了这场考试'
-    const fields = Object.keys(AUDIT_FIELD_LABELS).filter((key) => oldData[key] !== newData[key]).map((key) => AUDIT_FIELD_LABELS[key])
-    return fields.length ? `修改了考试的${fields.slice(0, 4).join('、')}${fields.length > 4 ? '等信息' : ''}` : '更新了考试记录'
-  }
-  if (event.entity_type === 'subject_score') {
-    const subject = String(newData.subject ?? oldData.subject ?? '')
-    const label = SUBJECT_LABELS[subject as keyof typeof SUBJECT_LABELS] ?? '分科'
-    return event.action === 'create' ? `添加了${label}成绩` : event.action === 'delete' ? `删除了${label}成绩` : `修改了${label}成绩`
-  }
-  const entity = event.entity_type === 'exam_note' ? '心得' : event.entity_type === 'attachment' ? '图片' : '内容'
-  const verb = event.action === 'create' ? '添加了' : event.action === 'delete' ? '删除了' : event.action === 'restore' ? '恢复了' : '修改了'
-  return `${verb}${entity}`
-}
+import type { AiAttachmentInsight, Attachment, AttachmentCategory, AuditEvent, ExamNote, ExamStampType, Profile } from '../types/domain'
 
 function comparisonCopy(insight: ComparableExamInsight | undefined): { value: string; detail: string } {
   if (!insight) return { value: '首次可比记录', detail: '有同类历史记录后显示变化' }
@@ -162,15 +158,30 @@ export function AuditDrawer({ open, onClose, events, profileMap, returnFocusRef 
         <div className="audit-drawer__body">
           {events.length ? (
             <ol className="audit-list">
-              {events.map((event) => (
-                <li key={event.id}>
-                  <ProfileAvatar profile={profileMap.get(event.actor_id)} size="small" />
-                  <div>
-                    <p><strong>{profileMap.get(event.actor_id)?.display_name ?? '成员'}</strong>{auditDescription(event)}</p>
-                    <time dateTime={event.created_at}>{formatDateTime(event.created_at)}</time>
-                  </div>
-                </li>
-              ))}
+              {events.map((event) => {
+                const diffs = extractAuditFieldDiffs(event)
+                return (
+                  <li key={event.id}>
+                    <ProfileAvatar profile={profileMap.get(event.actor_id)} size="small" />
+                    <div>
+                      <p><strong>{profileMap.get(event.actor_id)?.display_name ?? '成员'}</strong>{describeAuditEvent(event)}</p>
+                      {diffs.length > 0 ? (
+                        <ul className="audit-diff-list" aria-label="字段修改对比">
+                          {diffs.map((diff) => (
+                            <li key={`${event.id}-${diff.field}`}>
+                              <span>{diff.label}</span>
+                              <del className="audit-diff-old">{diff.before}</del>
+                              <span aria-hidden="true">→</span>
+                              <ins className="audit-diff-new">{diff.after}</ins>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                      <time dateTime={event.created_at}>{formatDateTime(event.created_at)}</time>
+                    </div>
+                  </li>
+                )
+              })}
             </ol>
           ) : <p className="muted-copy">暂无修改记录。</p>}
         </div>
@@ -195,6 +206,9 @@ export function ExamDetailPage() {
   const fileInput = useRef<HTMLInputElement>(null)
   const [newNote, setNewNote] = useState('')
   const [editingNote, setEditingNote] = useState<ExamNote | null>(null)
+  const [replyingToId, setReplyingToId] = useState<string | null>(null)
+  const [replyContent, setReplyContent] = useState('')
+  const [exportingPoster, setExportingPoster] = useState(false)
   const [category, setCategory] = useState<AttachmentCategory>('answer_sheet')
   const [attachmentSubject, setAttachmentSubject] = useState<SubjectCode | ''>('')
   const [uploadStatus, setUploadStatus] = useState('')
@@ -271,6 +285,8 @@ export function ExamDetailPage() {
       queryClient.invalidateQueries({ queryKey: ['storage-usage'] }),
       queryClient.invalidateQueries({ queryKey: ['attachments', 'trash'] }),
       queryClient.invalidateQueries({ queryKey: ['notes', 'trash'] }),
+      queryClient.invalidateQueries({ queryKey: ['space-activity'] }),
+      queryClient.invalidateQueries({ queryKey: ['replay-memories'] }),
     ])
   }
 
@@ -283,6 +299,69 @@ export function ExamDetailPage() {
     onSuccess: async () => { setNewNote(''); setEditingNote(null); await invalidate(); showToast('心得已保存', 'success') },
     onError: (error) => showToast(error.message, 'error'),
   })
+
+  const replyMutation = useMutation({
+    mutationFn: async (vars: { parentNoteId: string; content: string }) => {
+      const clean = vars.content.trim()
+      if (!clean) throw new Error('请先写下回复内容。')
+      return addNote(examId!, user!.id, clean, vars.parentNoteId)
+    },
+    onSuccess: async () => {
+      setReplyingToId(null)
+      setReplyContent('')
+      await invalidate()
+      showToast('回复已保存', 'success')
+    },
+    onError: (error) => showToast(error.message, 'error'),
+  })
+
+  async function handleSaveStamp(stampType: ExamStampType, message: string) {
+    if (!exam || !user) return
+    try {
+      await upsertExamStamp({ examId: exam.id, authorId: user.id, stampType, message })
+      await invalidate()
+      showToast('手账印章已盖好', 'success')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '保存印章失败', 'error')
+      throw error
+    }
+  }
+
+  async function handleDeleteStamp() {
+    if (!exam || !user) return
+    try {
+      await deleteExamStamp(exam.id, user.id)
+      await invalidate()
+      showToast('已撤回这枚印章', 'success')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '撤回印章失败', 'error')
+      throw error
+    }
+  }
+
+  async function handleExportPoster() {
+    if (!exam || exportingPoster) return
+    setExportingPoster(true)
+    try {
+      const model = buildExamReviewPosterModel({
+        exam,
+        ownerName: owner?.display_name ?? '成员',
+        accentKey: owner?.color_key === 'peach' ? 'peach' : 'sage',
+        scores: exam.subject_scores,
+        stamps: exam.stamps ?? [],
+        notes: exam.exam_notes,
+        insights: [...preferredInsightMap.values()],
+        comparableText: comparison.value,
+      })
+      const canvas = renderExamReviewPosterCanvas(model)
+      await exportCanvasPng(canvas, `exam-review-${exam.exam_date}-${exam.title}.png`)
+      showToast('复盘纪念长图已开始下载', 'success')
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : '生成复盘长图失败', 'error')
+    } finally {
+      setExportingPoster(false)
+    }
+  }
 
   const deleteMutation = useMutation({
     mutationFn: () => softDeleteExam(exam!),
@@ -423,6 +502,25 @@ export function ExamDetailPage() {
     }
   }
 
+  const { rootNotes, repliesByParent, orphanReplies } = useMemo(() => {
+    const all = exam?.exam_notes ?? []
+    const roots = all.filter((n) => !n.parent_note_id)
+    const rootIds = new Set(roots.map((n) => n.id))
+    const byParent = new Map<string, ExamNote[]>()
+    const orphans: ExamNote[] = []
+    for (const note of all) {
+      if (!note.parent_note_id) continue
+      if (rootIds.has(note.parent_note_id)) {
+        const list = byParent.get(note.parent_note_id) ?? []
+        list.push(note)
+        byParent.set(note.parent_note_id, list)
+      } else {
+        orphans.push(note)
+      }
+    }
+    return { rootNotes: roots, repliesByParent: byParent, orphanReplies: orphans }
+  }, [exam?.exam_notes])
+
   if (query.isLoading) return <PageSkeleton variant="detail" label="正在翻开这次考试…" />
   if (query.error || !exam) return <ErrorState error={query.error ?? new Error('没有找到这场考试')} onRetry={() => void query.refetch()} />
 
@@ -458,6 +556,23 @@ export function ExamDetailPage() {
           <p><CalendarDays size={15} />{formatDate(exam.exam_date)} · {owner?.display_name ?? '成员'}的成绩{exam.category ? ` · ${exam.category}` : ''}</p>
         </div>
         <div className="detail-header__actions">
+          <button
+            className="button button--ghost print-hide"
+            type="button"
+            disabled={exportingPoster}
+            onClick={() => void handleExportPoster()}
+          >
+            {exportingPoster ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}
+            导出长图
+          </button>
+          <button
+            className="button button--ghost print-hide"
+            type="button"
+            onClick={() => window.print()}
+          >
+            <Printer size={16} />
+            A4 打印
+          </button>
           <button ref={auditButtonRef} className="button button--ghost" type="button" onClick={() => setAuditOpen(true)} aria-haspopup="dialog">
             <History size={16} />活动记录{exam.audit_events.length ? <span className="button__count">{exam.audit_events.length}</span> : null}
           </button>
@@ -506,6 +621,15 @@ export function ExamDetailPage() {
           <small>{formatDateTime(exam.updated_at)} · v{exam.version}</small>
         </div>
       </section>
+
+      <ExamStampBar
+        stamps={exam.stamps ?? []}
+        currentUserId={user?.id}
+        profileMap={profileMap}
+        canEdit={canEdit}
+        onSaveStamp={handleSaveStamp}
+        onDeleteStamp={handleDeleteStamp}
+      />
 
       <div className="detail-primary">
         <section className="panel detail-section">
@@ -649,9 +773,10 @@ export function ExamDetailPage() {
           ) : null}
           {exam.exam_notes.length ? (
             <div className="notes-timeline">
-              {exam.exam_notes.map((note) => {
+              {rootNotes.map((note) => {
                 const author = profileMap.get(note.author_id)
                 const mine = note.author_id === user?.id
+                const replies = repliesByParent.get(note.id) ?? []
                 return (
                   <article key={note.id}>
                     <ProfileAvatar profile={author} />
@@ -661,20 +786,133 @@ export function ExamDetailPage() {
                         <time>{formatDateTime(note.created_at)}{note.updated_at !== note.created_at ? ' · 已编辑' : ''}</time>
                       </header>
                       <p>{note.content}</p>
-                      {mine && canEdit ? (
+                      {canEdit ? (
                         <footer>
-                          <button type="button" onClick={() => setEditingNote(note)}>编辑</button>
-                          <button type="button" onClick={() => setConfirmAction({ type: 'note', noteId: note.id })}>删除</button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setReplyingToId((cur) => cur === note.id ? null : note.id)
+                              setReplyContent('')
+                            }}
+                          >
+                            <Reply size={13} aria-hidden="true" />
+                            {replyingToId === note.id ? '收起回复' : '回复'}
+                          </button>
+                          {mine ? (
+                            <>
+                              <button type="button" onClick={() => setEditingNote(note)}>编辑</button>
+                              <button type="button" className="note-action--danger" onClick={() => setConfirmAction({ type: 'note', noteId: note.id })}>删除</button>
+                            </>
+                          ) : null}
                         </footer>
+                      ) : null}
+
+                      {replies.length > 0 ? (
+                        <div className="note-replies" aria-label="心得回复">
+                          {replies.map((reply) => {
+                            const replyAuthor = profileMap.get(reply.author_id)
+                            const replyMine = reply.author_id === user?.id
+                            return (
+                              <div className="note-reply" key={reply.id}>
+                                <CornerDownRight size={14} className="note-reply__icon" aria-hidden="true" />
+                                <ProfileAvatar profile={replyAuthor} size="small" />
+                                <div className="note-reply__body">
+                                  <header>
+                                    <strong>{replyAuthor?.display_name ?? '成员'}</strong>
+                                    <time>{formatDateTime(reply.created_at)}{reply.updated_at !== reply.created_at ? ' · 已编辑' : ''}</time>
+                                  </header>
+                                  <p>{reply.content}</p>
+                                  {replyMine && canEdit ? (
+                                    <footer>
+                                      <button type="button" onClick={() => setEditingNote(reply)}>编辑</button>
+                                      <button type="button" className="note-action--danger" onClick={() => setConfirmAction({ type: 'note', noteId: reply.id })}>删除</button>
+                                    </footer>
+                                  ) : null}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      ) : null}
+
+                      {replyingToId === note.id && canEdit ? (
+                        <div className="note-reply-composer">
+                          <textarea
+                            aria-label={`回复${author?.display_name ?? '成员'}的心得`}
+                            rows={2}
+                            maxLength={2000}
+                            value={replyContent}
+                            onChange={(event) => setReplyContent(event.target.value)}
+                            placeholder={`轻声回应${author?.display_name ?? '对方'}的这条心得…`}
+                          />
+                          <div>
+                            <button type="button" className="button button--ghost" onClick={() => setReplyingToId(null)}>取消</button>
+                            <button
+                              type="button"
+                              className="button button--primary"
+                              disabled={replyMutation.isPending}
+                              onClick={() => replyMutation.mutate({ parentNoteId: note.id, content: replyContent })}
+                            >
+                              发送回复
+                            </button>
+                          </div>
+                        </div>
                       ) : null}
                     </div>
                   </article>
                 )
               })}
+
+              {orphanReplies.length > 0 ? (
+                <div className="note-orphan-group">
+                  <small>以下回复所对应的原心得已移入回收站：</small>
+                  {orphanReplies.map((reply) => {
+                    const replyAuthor = profileMap.get(reply.author_id)
+                    const replyMine = reply.author_id === user?.id
+                    return (
+                      <article key={reply.id}>
+                        <ProfileAvatar profile={replyAuthor} />
+                        <div>
+                          <header>
+                            <strong>{replyAuthor?.display_name ?? '成员'}</strong>
+                            <time>{formatDateTime(reply.created_at)}</time>
+                          </header>
+                          <p>{reply.content}</p>
+                          {replyMine && canEdit ? (
+                            <footer>
+                              <button type="button" onClick={() => setEditingNote(reply)}>编辑</button>
+                              <button type="button" className="note-action--danger" onClick={() => setConfirmAction({ type: 'note', noteId: reply.id })}>删除</button>
+                            </footer>
+                          ) : null}
+                        </div>
+                      </article>
+                    )
+                  })}
+                </div>
+              ) : null}
             </div>
           ) : <p className="muted-copy">还没有心得。写下此刻的判断，未来回看会更有意义。</p>}
         </section>
       </div>
+
+      <section className="print-review-sheet" aria-hidden="true">
+        <header>
+          <p>我们的成绩手账 · 单场 A4 复盘卡</p>
+          <h1>{exam.title}</h1>
+          <small>{formatDate(exam.exam_date)} · {owner?.display_name ?? '成员'} · 总成绩 {formatScore(exam.total_score, exam.total_full_score)}（{comparison.value}）</small>
+        </header>
+        {exam.stamps?.length ? (
+          <div className="print-review-sheet__block">
+            <h2>伴侣印章与寄语</h2>
+            <ul>
+              {exam.stamps.map((stamp) => {
+                const meta = EXAM_STAMP_OPTIONS.find((item) => item.type === stamp.stamp_type)
+                return <li key={stamp.id}>{meta?.glyph} {meta?.label}（{profileMap.get(stamp.author_id)?.display_name ?? '成员'}）：{stamp.message ?? meta?.caption}</li>
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </section>
 
       <AuditDrawer open={auditOpen} onClose={closeAudit} events={exam.audit_events} profileMap={profileMap} returnFocusRef={auditButtonRef} />
       <PaperCorrectionWorkbench

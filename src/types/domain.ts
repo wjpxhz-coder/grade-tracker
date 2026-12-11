@@ -77,10 +77,23 @@ export interface ExamNote {
   id: string
   exam_id: string
   author_id: string
+  parent_note_id?: string | null
   content: string
   created_at: string
   updated_at: string
   deleted_at: string | null
+}
+
+export type ExamStampType = 'flower' | 'star' | 'rocket' | 'hug' | 'medal' | 'sparkle'
+
+export interface ExamStamp {
+  id: string
+  exam_id: string
+  author_id: string
+  stamp_type: ExamStampType
+  message: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface Attachment {
@@ -182,6 +195,7 @@ export interface ExamWithRelations extends Exam {
   exam_notes: ExamNote[]
   attachments: Attachment[]
   audit_events: AuditEvent[]
+  stamps: ExamStamp[]
 }
 
 export interface SubjectScoreInput {
@@ -315,4 +329,59 @@ export interface AiGrowthLetter {
 export interface GenerateGrowthLetterResult {
   letter: AiGrowthLetter
   cached: boolean
+}
+
+export interface SpaceGoal {
+  id: string
+  space_id: string
+  student_id: string
+  metric: 'total' | SubjectCode
+  target_score: number | null
+  target_score_rate: number | null
+  target_rank: number | null
+  note: string | null
+  updated_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface SpaceGoalInput {
+  space_id: string
+  student_id: string
+  metric: 'total' | SubjectCode
+  target_score: number | null
+  target_score_rate: number | null
+  target_rank?: number | null
+  note?: string | null
+  updated_by: string
+}
+
+export interface ExamCountdown {
+  id: string
+  space_id: string
+  title: string
+  target_date: string
+  note: string | null
+  is_pinned: boolean
+  created_by: string
+  updated_by: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ExamCountdownInput {
+  id?: string
+  space_id: string
+  title: string
+  target_date: string
+  note?: string | null
+  is_pinned?: boolean
+  actor_id: string
+}
+
+export interface SpaceActivityItem extends AuditEvent {
+  exam_title?: string | null
+  exam_date?: string | null
+  exam_deleted_at?: string | null
+  grouped_count?: number
 }

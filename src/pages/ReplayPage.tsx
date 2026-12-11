@@ -1,4 +1,5 @@
 import type { EChartsOption } from 'echarts'
+import { QueryClientContext, useQuery } from '@tanstack/react-query'
 import { LineChart } from 'echarts/charts'
 import { AriaComponent, GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
 import * as echarts from 'echarts/core'
@@ -9,30 +10,41 @@ import {
   BookOpenCheck,
   ChevronLeft,
   ChevronRight,
+  Download,
   Maximize,
+  MessageSquare,
   Minimize,
   Pause,
   Play,
+  Printer,
   Repeat,
   RotateCcw,
   SkipBack,
   SkipForward,
   Sparkles,
   Sprout,
+  Stamp,
   TrendingUp,
   Trophy,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { Link, useSearchParams } from 'react-router-dom'
 import { ErrorState } from '../components/ErrorState'
 import { LoadingScreen } from '../components/LoadingScreen'
+import { PersonSwitch } from '../components/PersonSwitch'
 import { METRIC_LABELS } from '../components/TrendCharts'
+import { useOptionalAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { useTheme } from '../contexts/ThemeContext'
+import { useOptionalToast } from '../contexts/ToastContext'
 import { useExamData } from '../hooks/useExamData'
+import { listExamNotesBatch, listExamStampsBatch } from '../lib/api'
 import { computeRankAxisBounds, computeScoreAxisBounds } from '../lib/chartAxis'
+import { EXAM_STAMP_OPTIONS } from '../lib/constants'
 import { formatDate, formatScore } from '../lib/format'
 import { unwrapDefaultExport } from '../lib/module'
+import { buildReplayPosterModel, exportCanvasPng, renderReplayPosterCanvas } from '../lib/posterExport'
 import {
   calculateTopPercent,
   defaultScoreDisplayMode,
@@ -44,6 +56,7 @@ import {
   type TrendMetric,
   type TrendPoint,
 } from '../lib/score'
+import type { ExamNote, ExamStamp, Profile } from '../types/domain'
 
 echarts.use([LineChart, GridComponent, TooltipComponent, LegendComponent, AriaComponent, CanvasRenderer])
 
@@ -56,6 +69,94 @@ function parseMetricParam(raw: string | null): TrendMetric {
 
 function signed(value: number, suffix: string): string {
   return `${value > 0 ? '+' : ''}${value.toFixed(1)}${suffix}`
+}
+
+interface ReplayMemoriesData {
+  notes: ExamNote[]
+  stamps: ExamStamp[]
+}
+
+function ReplayMemoriesBridge({
+  studentId,
+  examIds,
+  currentExamId,
+  profiles,
+  onLoaded,
+}: {
+  studentId: string
+  examIds: string[]
+  currentExamId?: string
+  profiles: Profile[]
+  onLoaded: (data: ReplayMemoriesData) => void
+}) {
+  const query = useQuery({
+    queryKey: ['replay-memories', studentId, examIds],
+    queryFn: async () => {
+      const [notes, stamps] = await Promise.all([
+        listExamNotesBatch(examIds),
+        listExamStampsBatch(examIds),
+      ])
+      return { notes, stamps }
+    },
+    enabled: examIds.length > 0,
+    staleTime: 60 * 1000,
+  })
+
+  useEffect(() => {
+    if (query.data) {
+      onLoaded(query.data)
+    }
+  }, [onLoaded, query.data])
+
+  const profileMap = useMemo(() => new Map(profiles.map((p) => [p.id, p])), [profiles])
+  const nodeStamps = useMemo(
+    () => (query.data?.stamps ?? []).filter((s) => s.exam_id === currentExamId),
+    [currentExamId, query.data?.stamps],
+  )
+  const nodeNotes = useMemo(
+    () => (query.data?.notes ?? []).filter((n) => n.exam_id === currentExamId && !n.parent_note_id).slice(0, 2),
+    [currentExamId, query.data?.notes],
+  )
+
+  if (!currentExamId || (nodeStamps.length === 0 && nodeNotes.length === 0)) {
+    return null
+  }
+
+  return (
+    <div className="replay-memory-strip" aria-label="本场手账记忆">
+      {nodeStamps.length > 0 && (
+        <div className="replay-memory-strip__stamps">
+          {nodeStamps.map((stamp) => {
+            const option = EXAM_STAMP_OPTIONS.find((item) => item.type === stamp.stamp_type)
+            const author = profileMap.get(stamp.author_id)
+            return (
+              <span key={stamp.id} className="replay-memory-pill replay-memory-pill--stamp">
+                <Stamp size={12} aria-hidden="true" />
+                <strong>{author?.display_name ?? '同伴'} · {option?.label ?? '鼓励印章'}</strong>
+                {stamp.message ? <small>「{stamp.message}」</small> : null}
+              </span>
+            )
+          })}
+        </div>
+      )}
+      {nodeNotes.length > 0 && (
+        <div className="replay-memory-strip__notes">
+          {nodeNotes.map((note) => {
+            const author = profileMap.get(note.author_id)
+            return (
+              <Link key={note.id} to={`/exams/${currentExamId}`} className="replay-memory-note">
+                <MessageSquare size={12} aria-hidden="true" />
+                <span>
+                  <strong>{author?.display_name ?? '成员'}：</strong>
+                  {note.content}
+                </span>
+              </Link>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
 }
 
 function clipRevealForProgress(progressValue: number, maxIndex: number): string {
@@ -71,9 +172,16 @@ function percentForProgress(progressValue: number, pointsLength: number): string
 
 export function ReplayPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const { studentId, selectedProfile } = useStudentScope()
+  const queryClient = useContext(QueryClientContext)
+  const auth = useOptionalAuth()
+  const { showToast } = useOptionalToast()
+  const { studentId, selectedProfile, setStudentId } = useStudentScope()
   const { resolvedTheme } = useTheme()
   const { exams, subjectScores, isLoading, error, refetch } = useExamData(studentId)
+  const profiles = auth?.profiles ?? []
+  const [memories, setMemories] = useState<ReplayMemoriesData>({ notes: [], stamps: [] })
+  const [exportingPoster, setExportingPoster] = useState(false)
+  const [printSheetOpen, setPrintSheetOpen] = useState(false)
 
   const prefersReducedMotion = useMemo(
     () => typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -770,6 +878,54 @@ export function ReplayPage() {
     },
   }), [handleSeek])
 
+  const handleStudentChange = useCallback((nextId: string) => {
+    setStudentId(nextId)
+    setCurrentIndex(0)
+    setIsPlaying(false)
+    applyVisualProgress(0)
+  }, [applyVisualProgress, setStudentId])
+
+  const examIds = useMemo(() => points.map((p) => p.examId), [points])
+
+  const handleExportPoster = useCallback(async () => {
+    if (points.length === 0 || exportingPoster) return
+    setExportingPoster(true)
+    try {
+      const model = buildReplayPosterModel({
+        studentName: selectedProfile?.display_name ?? '成员',
+        accentKey: selectedProfile?.color_key === 'peach' ? 'peach' : 'sage',
+        metricLabel: METRIC_LABELS[metric],
+        points,
+        stamps: memories.stamps,
+        notes: memories.notes,
+      })
+      const canvas = renderReplayPosterCanvas(model)
+      const safeName = (selectedProfile?.display_name ?? '成长').replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]+/g, '-')
+      await exportCanvasPng(canvas, `${safeName}-${METRIC_LABELS[metric]}-成长纪念长图.png`)
+      showToast('成长纪念长图已导出。', 'success')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '长图导出失败，请重试。', 'error')
+    } finally {
+      setExportingPoster(false)
+    }
+  }, [exportingPoster, memories.notes, memories.stamps, metric, points, selectedProfile?.color_key, selectedProfile?.display_name, showToast])
+
+  useEffect(() => {
+    const handleBeforePrint = () => setPrintSheetOpen(true)
+    const handleAfterPrint = () => setPrintSheetOpen(false)
+    window.addEventListener('beforeprint', handleBeforePrint)
+    window.addEventListener('afterprint', handleAfterPrint)
+    return () => {
+      window.removeEventListener('beforeprint', handleBeforePrint)
+      window.removeEventListener('afterprint', handleAfterPrint)
+    }
+  }, [])
+
+  const handlePrintReview = useCallback(() => {
+    flushSync(() => setPrintSheetOpen(true))
+    window.print()
+  }, [])
+
   if (isLoading) return <LoadingScreen />
   if (error) return <ErrorState error={error} onRetry={() => void refetch()} />
 
@@ -837,6 +993,14 @@ export function ReplayPage() {
         </div>
 
         <div className="replay-page__topbar-right">
+          {queryClient && profiles.length > 1 && (
+            <PersonSwitch
+              profiles={profiles}
+              value={studentId}
+              onChange={handleStudentChange}
+            />
+          )}
+
           <div className="replay-page__metric-tabs" role="tablist" aria-label="科目切换">
             {metrics.map((item) => (
               <button
@@ -870,6 +1034,30 @@ export function ReplayPage() {
               得分率
             </button>
           </div>
+
+          <button
+            type="button"
+            className="replay-page__fs-btn"
+            onClick={() => void handleExportPoster()}
+            disabled={points.length === 0 || exportingPoster}
+            title="导出 2× 高清成长纪念长图"
+            aria-label="导出长图"
+          >
+            <Download size={15} />
+            <span className="replay-page__fs-btn-text">{exportingPoster ? '生成中…' : '导出长图'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="replay-page__fs-btn"
+            onClick={handlePrintReview}
+            disabled={points.length === 0}
+            title="A4 打印成长回顾"
+            aria-label="A4 打印"
+          >
+            <Printer size={15} />
+            <span className="replay-page__fs-btn-text">A4 打印</span>
+          </button>
 
           <button
             type="button"
@@ -972,12 +1160,22 @@ export function ReplayPage() {
                   ) : null}
                 </div>
               </div>
+
+              {queryClient && examIds.length > 0 && (
+                <ReplayMemoriesBridge
+                  studentId={studentId}
+                  examIds={examIds}
+                  currentExamId={currentPoint.examId}
+                  profiles={profiles}
+                  onLoaded={setMemories}
+                />
+              )}
             </section>
           )}
 
           <section className="replay-chart-stage">
             <ReactEChartsCore
-              key={`${metric}-base`}
+              key={`${studentId}-${metric}-base`}
               echarts={echarts}
               option={baseOption}
               className="replay-chart-canvas"
@@ -1000,7 +1198,7 @@ export function ReplayPage() {
                 }}
               >
                 <ReactEChartsCore
-                  key={`${metric}-overlay`}
+                  key={`${studentId}-${metric}-overlay`}
                   echarts={echarts}
                   option={overlayOption}
                   className="replay-chart-canvas"
@@ -1180,6 +1378,41 @@ export function ReplayPage() {
             </div>
           </div>
         </footer>
+      )}
+
+      {printSheetOpen && points.length > 0 && (
+        <section className="print-review-sheet" aria-label="A4 成长回顾打印单">
+          <header className="print-review-sheet__header">
+            <div>
+              <p className="print-review-sheet__eyebrow">OUR GROWTH JOURNAL · 成长轨迹手账</p>
+              <h1>{selectedProfile?.display_name ?? '成员'}的{METRIC_LABELS[metric]}阶段回顾</h1>
+              <p>共 {points.length} 场 · {points[0]?.examDate} ~ {points[points.length - 1]?.examDate}</p>
+            </div>
+            <span>打印日期：{new Date().toISOString().slice(0, 10)}</span>
+          </header>
+          <table className="print-review-sheet__table">
+            <thead>
+              <tr>
+                <th>日期</th>
+                <th>考试名称</th>
+                <th>成绩</th>
+                <th>得分率</th>
+                <th>年级排名</th>
+              </tr>
+            </thead>
+            <tbody>
+              {points.map((point) => (
+                <tr key={point.examId}>
+                  <td>{point.examDate}</td>
+                  <td>{point.examName}</td>
+                  <td>{point.score !== null ? formatScore(point.score, point.maxScore) : '—'}</td>
+                  <td>{point.scoreRate !== null ? `${point.scoreRate.toFixed(1)}%` : '—'}</td>
+                  <td>{point.rank !== null ? `第 ${point.rank} 名` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
       )}
     </div>
   )

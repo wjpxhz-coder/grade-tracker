@@ -1,9 +1,13 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useAuth, useOptionalAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
 import { useTheme } from '../contexts/ThemeContext'
 import { useExamData } from '../hooks/useExamData'
+import * as api from '../lib/api'
+import * as posterExport from '../lib/posterExport'
 import type { Exam, Profile, SubjectScore } from '../types/domain'
 import { ReplayPage } from './ReplayPage'
 
@@ -16,6 +20,10 @@ vi.mock('echarts-for-react/lib/core', () => ({
   },
 }))
 
+vi.mock('../contexts/AuthContext', () => ({
+  useAuth: vi.fn(),
+  useOptionalAuth: vi.fn(),
+}))
 vi.mock('../contexts/StudentScopeContext', () => ({ useStudentScope: vi.fn() }))
 vi.mock('../contexts/ThemeContext', () => ({ useTheme: vi.fn() }))
 vi.mock('../hooks/useExamData', () => ({ useExamData: vi.fn() }))
@@ -107,6 +115,18 @@ const subjectScores: SubjectScore[] = [
 
 describe('ReplayPage', () => {
   beforeEach(() => {
+    vi.mocked(useAuth).mockReturnValue({
+      session: null,
+      user: null,
+      profile: null,
+      membership: null,
+      spaceSettings: null,
+      profiles: [],
+      loading: false,
+      configured: true,
+      refreshIdentity: vi.fn(),
+    })
+    vi.mocked(useOptionalAuth).mockReturnValue(null)
     vi.mocked(useStudentScope).mockReturnValue({
       studentId: profile.id,
       selectedProfile: profile,
@@ -322,5 +342,87 @@ describe('ReplayPage', () => {
     expect(baseOption.tooltip.renderMode).toBe('richText')
     expect(baseOption.color[0]).not.toBe(baseOption.color[1])
     expect(baseOption.tooltip.formatter?.([{ dataIndex: 0 }])).toContain('<img src=x onerror=alert(1)>')
+  })
+
+  it('supports PersonSwitch, renders node notes & stamps, and exports replay poster PNG', async () => {
+    const partnerProfile: Profile = {
+      id: 'student-2',
+      display_name: '阿芽',
+      login_alias: 'sprout',
+      color_key: 'peach',
+    }
+    const setStudentId = vi.fn()
+    vi.mocked(useStudentScope).mockReturnValue({
+      studentId: profile.id,
+      selectedProfile: profile,
+      setStudentId,
+    })
+    const authValue = {
+      session: null,
+      user: null,
+      profile,
+      membership: null,
+      spaceSettings: null,
+      profiles: [profile, partnerProfile],
+      loading: false,
+      configured: true,
+      refreshIdentity: vi.fn(),
+    }
+    vi.mocked(useAuth).mockReturnValue(authValue)
+    vi.mocked(useOptionalAuth).mockReturnValue(authValue)
+
+    const notesSpy = vi.spyOn(api, 'listExamNotesBatch').mockResolvedValue([
+      {
+        id: 'note-1',
+        exam_id: 'exam-1',
+        author_id: profile.id,
+        content: '这道压轴题思路终于通了',
+        parent_note_id: null,
+        created_at: '2026-06-27T12:00:00Z',
+        updated_at: '2026-06-27T12:00:00Z',
+        deleted_at: null,
+      },
+    ])
+    const stampsSpy = vi.spyOn(api, 'listExamStampsBatch').mockResolvedValue([
+      {
+        id: 'stamp-1',
+        exam_id: 'exam-1',
+        author_id: partnerProfile.id,
+        stamp_type: 'rocket',
+        message: '稳住节奏',
+        created_at: '2026-06-27T13:00:00Z',
+        updated_at: '2026-06-27T13:00:00Z',
+      },
+    ])
+    const canvasSpy = vi.spyOn(posterExport, 'renderReplayPosterCanvas').mockReturnValue(document.createElement('canvas'))
+    const exportSpy = vi.spyOn(posterExport, 'exportCanvasPng').mockResolvedValue()
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={['/replay']}>
+          <ReplayPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    expect(await screen.findByText(/阿芽 · 稳步跃升/)).toBeInTheDocument()
+    expect(screen.getByText(/这道压轴题思路终于通了/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '阿芽' }))
+    expect(setStudentId).toHaveBeenCalledWith('student-2')
+
+    fireEvent.click(screen.getByRole('button', { name: '导出长图' }))
+    await waitFor(() => {
+      expect(canvasSpy).toHaveBeenCalled()
+      expect(exportSpy).toHaveBeenCalledWith(expect.any(HTMLCanvasElement), '小溪-总成绩-成长纪念长图.png')
+    })
+
+    expect(screen.getByRole('button', { name: 'A4 打印' })).toBeInTheDocument()
+
+    notesSpy.mockRestore()
+    stampsSpy.mockRestore()
+    canvasSpy.mockRestore()
+    exportSpy.mockRestore()
   })
 })
