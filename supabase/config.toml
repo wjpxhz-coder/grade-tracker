@@ -1,10 +1,11 @@
 project_id = "our-grade-journal"
 
 [auth]
-site_url = "https://wjpxhz-coder.github.io/grade-tracker/"
+site_url = "https://chengji.kdns.fr/"
 additional_redirect_urls = [
   "http://localhost:5173",
   "http://localhost:4173",
+  "https://chengji.kdns.fr/",
   "https://wjpxhz-coder.github.io/grade-tracker/",
 ]
 enable_signup = false

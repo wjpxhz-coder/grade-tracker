@@ -17,6 +17,7 @@ export function reloadLatestVersion(): void {
 }
 
 export function recoverStaleDeployment(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return false
   const currentUrl = new URL(window.location.href)
   if (currentUrl.searchParams.has('app-refresh')) return false
   try {

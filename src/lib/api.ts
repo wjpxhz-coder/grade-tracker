@@ -38,11 +38,42 @@ import {
   preloadImage,
   setCachedAvatarUrl,
 } from './avatarCache'
+import { buildOfflineExamDetails, clearOfflineSnapshots, loadOfflineSnapshot } from './offlineSnapshot'
 import type { SubjectCode } from './score'
 
 function fail(message: string, cause?: unknown): never {
   const detail = cause instanceof Error ? cause.message : String(cause ?? '')
   throw new Error(detail ? `${message}：${detail}` : message)
+}
+
+function isBrowserOffline(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false
+}
+
+function chunkArray<T>(items: readonly T[], size = 100): T[][] {
+  const chunks: T[][] = []
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size))
+  }
+  return chunks
+}
+
+async function fetchAllPaginated<T>(
+  fetchPage: (from: number, to: number) => PromiseLike<{ data: unknown[] | null; error: unknown }>,
+  pageSize = 500,
+  maxPages = 200,
+): Promise<{ data: T[]; error: unknown }> {
+  const rows: T[] = []
+  for (let page = 0; page < maxPages; page += 1) {
+    const from = page * pageSize
+    const to = from + pageSize - 1
+    const { data, error } = await fetchPage(from, to)
+    if (error) return { data: [], error }
+    const batch = (data ?? []) as T[]
+    rows.push(...batch)
+    if (batch.length < pageSize) break
+  }
+  return { data: rows, error: null }
 }
 
 function isVersionConflict(error: { message?: string; details?: string } | null): boolean {
@@ -113,8 +144,48 @@ export async function signIn(loginEmail: string, password: string): Promise<void
 
 export async function signOut(): Promise<void> {
   invalidateAvatarCache()
+  await clearOfflineSnapshots()
   const { error } = await supabase.auth.signOut()
-  if (error) fail('退出登录失败', error)
+  if (error) {
+    if (isBrowserOffline()) {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined)
+      return
+    }
+    fail('退出登录失败', error)
+  }
+}
+
+export async function updateMyPassword(
+  loginEmail: string,
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  if (isBrowserOffline()) {
+    throw new Error('当前处于离线状态，修改口令需要联网验证。')
+  }
+  if (!loginEmail.trim()) {
+    throw new Error('缺少账号邮箱信息，请刷新页面后再试。')
+  }
+  if (!currentPassword) {
+    throw new Error('请先输入当前口令。')
+  }
+  if (newPassword.length < 8) {
+    throw new Error('新口令长度至少需要 8 位。')
+  }
+  if (newPassword === currentPassword) {
+    throw new Error('新口令不能与当前口令相同。')
+  }
+
+  const verify = await supabase.auth.signInWithPassword({
+    email: loginEmail.trim(),
+    password: currentPassword,
+  })
+  if (verify.error) {
+    throw new Error('当前口令不正确，请检查后再试。')
+  }
+
+  const { error } = await supabase.auth.updateUser({ password: newPassword })
+  if (error) fail('修改口令失败', error)
 }
 
 export async function getProfile(user: User): Promise<Profile> {
@@ -263,24 +334,72 @@ export async function listExams(options: {
   studentId?: string
   deleted?: boolean
 } = {}): Promise<Exam[]> {
-  let query = supabase.from('exams').select('*')
-  query = options.deleted ? query.not('deleted_at', 'is', null) : query.is('deleted_at', null)
-  if (options.studentId) query = query.eq('student_id', options.studentId)
-  const { data, error } = await query.order('exam_date', { ascending: false }).order('created_at', { ascending: false })
-  if (error) fail('无法读取考试记录', error)
-  return (data ?? []) as Exam[]
+  if (isBrowserOffline() && !options.deleted) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot) {
+      return snapshot.exams
+        .filter((exam) => !exam.deleted_at && (!options.studentId || exam.student_id === options.studentId))
+        .sort((a, b) => b.exam_date.localeCompare(a.exam_date) || b.created_at.localeCompare(a.created_at))
+    }
+  }
+
+  const { data, error } = await fetchAllPaginated<Exam>((from, to) => {
+    let query = supabase.from('exams').select('*')
+    query = options.deleted ? query.not('deleted_at', 'is', null) : query.is('deleted_at', null)
+    if (options.studentId) query = query.eq('student_id', options.studentId)
+    return query.order('exam_date', { ascending: false }).order('created_at', { ascending: false }).range(from, to)
+  })
+  if (error) {
+    if (!options.deleted) {
+      const snapshot = await loadOfflineSnapshot()
+      if (snapshot) {
+        return snapshot.exams
+          .filter((exam) => !exam.deleted_at && (!options.studentId || exam.student_id === options.studentId))
+          .sort((a, b) => b.exam_date.localeCompare(a.exam_date) || b.created_at.localeCompare(a.created_at))
+      }
+    }
+    fail('无法读取考试记录', error)
+  }
+  return data
 }
 
 export async function listSubjectScores(examIds?: string[]): Promise<SubjectScore[]> {
   if (examIds?.length === 0) return []
-  let query = supabase.from('subject_scores').select('*')
-  if (examIds) query = query.in('exam_id', examIds)
-  const { data, error } = await query.order('subject')
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot) {
+      const idSet = examIds ? new Set(examIds) : null
+      return snapshot.subjectScores.filter((row) => !idSet || idSet.has(row.exam_id))
+    }
+  }
+
+  if (examIds && examIds.length > 0) {
+    const rows: SubjectScore[] = []
+    for (const chunk of chunkArray(examIds, 100)) {
+      const res = await fetchAllPaginated<SubjectScore>((from, to) =>
+        supabase.from('subject_scores').select('*').in('exam_id', chunk).order('subject').order('id').range(from, to),
+      )
+      if (res.error) fail('无法读取分科成绩', res.error)
+      rows.push(...res.data)
+    }
+    return rows
+  }
+
+  const { data, error } = await fetchAllPaginated<SubjectScore>((from, to) =>
+    supabase.from('subject_scores').select('*').order('subject').order('id').range(from, to),
+  )
   if (error) fail('无法读取分科成绩', error)
-  return (data ?? []) as SubjectScore[]
+  return data
 }
 
 export async function getExamDetails(examId: string): Promise<ExamWithRelations> {
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    const offline = snapshot ? buildOfflineExamDetails(snapshot, examId) : null
+    if (offline) return offline
+    throw new Error('当前处于离线状态，本地快照中暂未缓存这场考试。')
+  }
+
   const [examResult, subjectsResult, notesResult, attachmentsResult, auditResult, stampsResult] = await Promise.all([
     supabase.from('exams').select('*').eq('id', examId).single(),
     supabase.from('subject_scores').select('*').eq('exam_id', examId).order('subject'),
@@ -289,6 +408,11 @@ export async function getExamDetails(examId: string): Promise<ExamWithRelations>
     supabase.from('audit_events').select('*').eq('exam_id', examId).order('created_at', { ascending: false }).limit(50),
     supabase.from('exam_stamps').select('*').eq('exam_id', examId).order('created_at'),
   ])
+  if (examResult.error || subjectsResult.error || notesResult.error || attachmentsResult.error || auditResult.error || stampsResult.error) {
+    const snapshot = await loadOfflineSnapshot()
+    const offline = snapshot ? buildOfflineExamDetails(snapshot, examId) : null
+    if (offline && isBrowserOffline()) return offline
+  }
   if (examResult.error) fail('无法读取考试详情', examResult.error)
   if (subjectsResult.error) fail('无法读取分科成绩', subjectsResult.error)
   if (notesResult.error) fail('无法读取心得', notesResult.error)
@@ -378,44 +502,46 @@ export async function listMistakeAtlasData(studentId?: string): Promise<{
   insights: AiMistakeInsightWithContext[]
   resolutions: AiMistakeResolution[]
 }> {
-  let insightsQuery = supabase
-    .from('ai_attachment_insights')
-    .select(`
-      id, attachment_id, exam_id, sha256, model, prompt_version,
-      title, summary, key_findings, confidence, details, usage, analyzed_by, created_at, updated_at,
-      attachment:attachments!inner (
-        id, category, subject, original_name, page_order, sha256
-      ),
-      exam:exams!inner (
-        id, student_id, title, exam_date, kind, primary_subject, visibility
-      )
-    `)
-    .is('exam.deleted_at', null)
-    .is('attachment.deleted_at', null)
-    .order('updated_at', { ascending: false })
-
-  let resolutionsQuery = supabase
-    .from('ai_mistake_resolutions')
-    .select(`
-      id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at,
-      attachment:attachments!inner ( id ),
-      exam:exams!inner ( id, student_id )
-    `)
-    .is('exam.deleted_at', null)
-    .is('attachment.deleted_at', null)
-
-  if (studentId) {
-    insightsQuery = insightsQuery.eq('exam.student_id', studentId)
-    resolutionsQuery = resolutionsQuery.eq('exam.student_id', studentId)
-  }
-
-  const [insightsRes, resolutionsRes] = await Promise.all([insightsQuery, resolutionsQuery])
+  const [insightsRes, resolutionsRes] = await Promise.all([
+    fetchAllPaginated<AiMistakeInsightWithContext>((from, to) => {
+      let query = supabase
+        .from('ai_attachment_insights')
+        .select(`
+          id, attachment_id, exam_id, sha256, model, prompt_version,
+          title, summary, key_findings, confidence, details, usage, analyzed_by, created_at, updated_at,
+          attachment:attachments!inner (
+            id, category, subject, original_name, page_order, sha256
+          ),
+          exam:exams!inner (
+            id, student_id, title, exam_date, kind, primary_subject, visibility
+          )
+        `)
+        .is('exam.deleted_at', null)
+        .is('attachment.deleted_at', null)
+        .order('updated_at', { ascending: false })
+      if (studentId) query = query.eq('exam.student_id', studentId)
+      return query.range(from, to)
+    }),
+    fetchAllPaginated<AiMistakeResolution & { attachment?: unknown; exam?: unknown }>((from, to) => {
+      let query = supabase
+        .from('ai_mistake_resolutions')
+        .select(`
+          id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at,
+          attachment:attachments!inner ( id ),
+          exam:exams!inner ( id, student_id )
+        `)
+        .is('exam.deleted_at', null)
+        .is('attachment.deleted_at', null)
+      if (studentId) query = query.eq('exam.student_id', studentId)
+      return query.range(from, to)
+    }),
+  ])
   if (insightsRes.error) fail('无法读取错题基因图谱数据', insightsRes.error)
   if (resolutionsRes.error) fail('无法读取错题攻克记录', resolutionsRes.error)
 
   return {
-    insights: (insightsRes.data ?? []) as unknown as AiMistakeInsightWithContext[],
-    resolutions: ((resolutionsRes.data ?? []) as Array<AiMistakeResolution & { attachment?: unknown; exam?: unknown }>).map(
+    insights: insightsRes.data,
+    resolutions: resolutionsRes.data.map(
       ({ id, exam_id, attachment_id, mistake_fingerprint, resolved_by, resolved_at }) => ({
         id,
         exam_id,
@@ -600,28 +726,62 @@ export async function deleteExamStamp(examId: string, authorId: string): Promise
 
 export async function listExamNotesBatch(examIds: string[]): Promise<ExamNote[]> {
   if (examIds.length === 0) return []
-  const { data, error } = await supabase
-    .from('exam_notes')
-    .select('*')
-    .in('exam_id', examIds)
-    .is('deleted_at', null)
-    .order('created_at', { ascending: true })
-  if (error) fail('无法读取考试心得汇总', error)
-  return (data ?? []) as ExamNote[]
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot) {
+      const idSet = new Set(examIds)
+      return snapshot.notes.filter((note) => !note.deleted_at && idSet.has(note.exam_id))
+    }
+  }
+  const rows: ExamNote[] = []
+  for (const chunk of chunkArray(examIds, 100)) {
+    const res = await fetchAllPaginated<ExamNote>((from, to) =>
+      supabase
+        .from('exam_notes')
+        .select('*')
+        .in('exam_id', chunk)
+        .is('deleted_at', null)
+        .order('created_at', { ascending: true })
+        .range(from, to),
+    )
+    if (res.error) fail('无法读取考试心得汇总', res.error)
+    rows.push(...res.data)
+  }
+  return rows
 }
 
 export async function listExamStampsBatch(examIds: string[]): Promise<ExamStamp[]> {
   if (examIds.length === 0) return []
-  const { data, error } = await supabase
-    .from('exam_stamps')
-    .select('*')
-    .in('exam_id', examIds)
-    .order('created_at', { ascending: true })
-  if (error) fail('无法读取印章寄语汇总', error)
-  return (data ?? []) as ExamStamp[]
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot) {
+      const idSet = new Set(examIds)
+      return snapshot.stamps.filter((stamp) => idSet.has(stamp.exam_id))
+    }
+  }
+  const rows: ExamStamp[] = []
+  for (const chunk of chunkArray(examIds, 100)) {
+    const res = await fetchAllPaginated<ExamStamp>((from, to) =>
+      supabase
+        .from('exam_stamps')
+        .select('*')
+        .in('exam_id', chunk)
+        .order('created_at', { ascending: true })
+        .range(from, to),
+    )
+    if (res.error) fail('无法读取印章寄语汇总', res.error)
+    rows.push(...res.data)
+  }
+  return rows
 }
 
 export async function listSpaceGoals(spaceId: string): Promise<SpaceGoal[]> {
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot && snapshot.membership.space_id === spaceId) {
+      return snapshot.goals
+    }
+  }
   const { data, error } = await supabase
     .from('space_goals')
     .select('*')
@@ -658,6 +818,12 @@ export async function deleteSpaceGoal(goalId: string): Promise<void> {
 }
 
 export async function listExamCountdowns(spaceId: string): Promise<ExamCountdown[]> {
+  if (isBrowserOffline()) {
+    const snapshot = await loadOfflineSnapshot()
+    if (snapshot && snapshot.membership.space_id === spaceId) {
+      return snapshot.countdowns
+    }
+  }
   const { data, error } = await supabase
     .from('exam_countdowns')
     .select('*')
@@ -953,30 +1119,135 @@ export async function getStorageUsage(): Promise<StorageUsage> {
   return (value ?? { used_bytes: 0, file_count: 0 }) as StorageUsage
 }
 
+export interface OfflineSyncPayload {
+  exams: Exam[]
+  subjectScores: SubjectScore[]
+  notes: ExamNote[]
+  stamps: ExamStamp[]
+  goals: SpaceGoal[]
+  countdowns: ExamCountdown[]
+}
+
+export async function loadOfflineSyncPayload(spaceId: string): Promise<OfflineSyncPayload> {
+  const exams = await listExams()
+  const activeExamIds = exams.map((exam) => exam.id)
+  const [subjectScores, notes, stamps, goals, countdowns] = await Promise.all([
+    listSubjectScores(activeExamIds),
+    listExamNotesBatch(activeExamIds),
+    listExamStampsBatch(activeExamIds),
+    listSpaceGoals(spaceId),
+    listExamCountdowns(spaceId),
+  ])
+  return { exams, subjectScores, notes, stamps, goals, countdowns }
+}
+
 export interface ExportSnapshot {
+  spaceSettings: SpaceSettings | null
   profiles: Profile[]
   exams: Exam[]
   subjectScores: SubjectScore[]
   notes: ExamNote[]
+  stamps: ExamStamp[]
+  goals: SpaceGoal[]
+  countdowns: ExamCountdown[]
   attachments: Attachment[]
+  aiAttachmentInsights: AiAttachmentInsight[]
+  aiMistakeResolutions: AiMistakeResolution[]
+  aiGrowthLetters: AiGrowthLetter[]
+  auditEvents: AuditEvent[]
 }
 
-export async function loadExportSnapshot(): Promise<ExportSnapshot> {
-  const [profiles, exams, subjectScores, notes, attachments] = await Promise.all([
-    supabase.from('profiles').select('id, display_name, login_alias, color_key, avatar_path, created_at, updated_at'),
-    supabase.from('exams').select('*').order('exam_date'),
-    supabase.from('subject_scores').select('*').order('exam_id'),
-    supabase.from('exam_notes').select('*').order('created_at'),
-    supabase.from('attachments').select('*').order('exam_id').order('page_order'),
+export async function loadExportSnapshot(spaceId?: string): Promise<ExportSnapshot> {
+  const [
+    spaceRes,
+    profilesRes,
+    examsRes,
+    scoresRes,
+    notesRes,
+    stampsRes,
+    goalsRes,
+    countdownsRes,
+    attachmentsRes,
+    insightsRes,
+    resolutionsRes,
+    lettersRes,
+    auditRes,
+  ] = await Promise.all([
+    spaceId
+      ? supabase.from('spaces').select('id, name, default_participant_count, default_subject_full_scores').eq('id', spaceId).maybeSingle()
+      : supabase.from('spaces').select('id, name, default_participant_count, default_subject_full_scores').limit(1).maybeSingle(),
+    fetchAllPaginated<Profile>((from, to) =>
+      supabase.from('profiles').select('id, display_name, login_alias, color_key, avatar_path, created_at, updated_at').order('created_at').range(from, to),
+    ),
+    fetchAllPaginated<Exam>((from, to) =>
+      supabase.from('exams').select('*').order('exam_date').order('id').range(from, to),
+    ),
+    fetchAllPaginated<SubjectScore>((from, to) =>
+      supabase.from('subject_scores').select('*').order('exam_id').order('subject').range(from, to),
+    ),
+    fetchAllPaginated<ExamNote>((from, to) =>
+      supabase.from('exam_notes').select('*').order('created_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<ExamStamp>((from, to) =>
+      supabase.from('exam_stamps').select('*').order('created_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<SpaceGoal>((from, to) =>
+      supabase.from('space_goals').select('*').order('created_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<ExamCountdown>((from, to) =>
+      supabase.from('exam_countdowns').select('*').order('target_date').order('id').range(from, to),
+    ),
+    fetchAllPaginated<Attachment>((from, to) =>
+      supabase.from('attachments').select('*').order('exam_id').order('page_order').order('id').range(from, to),
+    ),
+    fetchAllPaginated<AiAttachmentInsight>((from, to) =>
+      supabase.from('ai_attachment_insights').select('*').order('created_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<AiMistakeResolution>((from, to) =>
+      supabase.from('ai_mistake_resolutions').select('*').order('resolved_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<AiGrowthLetter>((from, to) =>
+      supabase.from('ai_growth_letters').select('*').order('created_at').order('id').range(from, to),
+    ),
+    fetchAllPaginated<AuditEvent>((from, to) =>
+      supabase.from('audit_events').select('*').order('created_at', { ascending: false }).order('id').range(from, to),
+    ),
   ])
-  for (const result of [profiles, exams, subjectScores, notes, attachments]) {
-    if (result.error) fail('准备导出数据失败', result.error)
+
+  const allErrors = [
+    spaceRes.error,
+    profilesRes.error,
+    examsRes.error,
+    scoresRes.error,
+    notesRes.error,
+    stampsRes.error,
+    goalsRes.error,
+    countdownsRes.error,
+    attachmentsRes.error,
+    insightsRes.error,
+    resolutionsRes.error,
+    lettersRes.error,
+    auditRes.error,
+  ]
+  for (const error of allErrors) {
+    if (error) fail('准备导出数据失败', error)
   }
+
   return {
-    profiles: (profiles.data ?? []) as Profile[],
-    exams: (exams.data ?? []) as Exam[],
-    subjectScores: (subjectScores.data ?? []) as SubjectScore[],
-    notes: (notes.data ?? []) as ExamNote[],
-    attachments: (attachments.data ?? []) as Attachment[],
+    spaceSettings: spaceRes.data
+      ? normalizeSpaceSettings(spaceRes.data as Parameters<typeof normalizeSpaceSettings>[0])
+      : null,
+    profiles: profilesRes.data,
+    exams: examsRes.data,
+    subjectScores: scoresRes.data,
+    notes: notesRes.data,
+    stamps: stampsRes.data,
+    goals: goalsRes.data,
+    countdowns: countdownsRes.data,
+    attachments: attachmentsRes.data,
+    aiAttachmentInsights: insightsRes.data,
+    aiMistakeResolutions: resolutionsRes.data,
+    aiGrowthLetters: lettersRes.data,
+    auditEvents: auditRes.data,
   }
 }

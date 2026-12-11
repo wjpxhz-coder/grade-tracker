@@ -1,8 +1,9 @@
-import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Sprout } from 'lucide-react'
+import { ChevronRight, ClipboardList, LockKeyhole, PanelLeftClose, PanelLeftOpen, Plus, Settings, Sparkles, Sprout, WifiOff } from 'lucide-react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { Outlet, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useStudentScope } from '../contexts/StudentScopeContext'
+import { formatDateTime } from '../lib/format'
 import { GuardedLink } from './GuardedLink'
 import { ProfileAvatar } from './ProfileAvatar'
 import { PersonSwitch } from './PersonSwitch'
@@ -114,7 +115,7 @@ const navItems: NavItem[] = [
 ]
 
 export function AppShell() {
-  const { profile, profiles } = useAuth()
+  const { profile, profiles, isOnline, isOfflineReadOnly, offlineSnapshotAt } = useAuth()
   const { studentId, setStudentId } = useStudentScope()
   const location = useLocation()
   const showScope = location.pathname === '/' || location.pathname === '/exams' || location.pathname === '/insights'
@@ -263,6 +264,17 @@ export function AppShell() {
           </div>
         </header>
         <main id="app-content" className="app-main" tabIndex={-1}>
+          {(isOfflineReadOnly || isOnline === false) && (
+            <div className="offline-banner" role="status">
+              <WifiOff size={16} aria-hidden="true" />
+              <span>
+                <strong>离线只读模式</strong>
+                ：正在浏览本地快照
+                {offlineSnapshotAt ? `（同步于 ${formatDateTime(offlineSnapshotAt)}）` : ''}
+                ，联网后自动恢复新增、编辑与试卷原图加载。
+              </span>
+            </div>
+          )}
           <Outlet />
         </main>
       </div>

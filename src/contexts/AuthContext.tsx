@@ -1,7 +1,22 @@
 import type { Session, User } from '@supabase/supabase-js'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { getMembership, getProfile, getSpaceSettings, invalidateAvatarCache, listProfiles, prefetchProfileAvatar } from '../lib/api'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  getMembership,
+  getProfile,
+  getSpaceSettings,
+  invalidateAvatarCache,
+  listProfiles,
+  loadOfflineSyncPayload,
+  prefetchProfileAvatar,
+} from '../lib/api'
+import {
+  clearOfflineSnapshots,
+  getOfflineSnapshotMeta,
+  loadOfflineSnapshot,
+  saveOfflineSnapshot,
+  type OfflineSpaceSnapshot,
+} from '../lib/offlineSnapshot'
 import { isSupabaseConfigured, supabase } from '../lib/supabase'
 import type { Profile, SpaceMember, SpaceSettings } from '../types/domain'
 
@@ -15,6 +30,11 @@ interface AuthContextValue {
   loading: boolean
   configured: boolean
   refreshIdentity: () => Promise<void>
+  isOnline?: boolean
+  isOfflineReadOnly?: boolean
+  offlineSnapshotAt?: string | null
+  offlineSnapshotExamCount?: number
+  syncOfflineSnapshotNow?: () => Promise<boolean>
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -23,6 +43,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const queryClient = useQueryClient()
   const [session, setSession] = useState<Session | null>(null)
   const [sessionLoading, setSessionLoading] = useState(isSupabaseConfigured)
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator === 'undefined' ? true : navigator.onLine !== false,
+  )
+  const [offlineFallback, setOfflineFallback] = useState<OfflineSpaceSnapshot | null>(null)
+  const [offlineResolved, setOfflineResolved] = useState(false)
+  const [offlineMeta, setOfflineMeta] = useState<{ savedAt: string | null; examCount: number }>({
+    savedAt: null,
+    examCount: 0,
+  })
+  const syncedUserRef = useRef<string | null>(null)
+  const prevOnlineRef = useRef<boolean>(isOnline)
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handleOnline = () => setIsOnline(true)
+    const handleOffline = () => setIsOnline(false)
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isOnline && !prevOnlineRef.current) {
+      setOfflineFallback(null)
+      setOfflineResolved(false)
+      void queryClient.invalidateQueries()
+    }
+    prevOnlineRef.current = isOnline
+  }, [isOnline, queryClient])
 
   useEffect(() => {
     if (!isSupabaseConfigured) {
@@ -38,11 +90,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }).catch(() => {
       if (active) setSessionLoading(false)
     })
-    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+    const { data } = supabase.auth.onAuthStateChange((event, nextSession) => {
       setSession(nextSession)
       setSessionLoading(false)
-      if (!nextSession) {
+      if (!nextSession && (event === 'SIGNED_OUT' || navigator.onLine !== false)) {
         invalidateAvatarCache()
+        void clearOfflineSnapshots()
+        setOfflineFallback(null)
+        setOfflineMeta({ savedAt: null, examCount: 0 })
+        syncedUserRef.current = null
         queryClient.clear()
       }
     })
@@ -90,18 +146,111 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [profilesQuery.data])
 
+  useEffect(() => {
+    if (isOnline || !isSupabaseConfigured || sessionLoading) {
+      if (isOnline) setOfflineResolved(false)
+      return
+    }
+    let active = true
+    void loadOfflineSnapshot(user?.id).then((snapshot) => {
+      if (!active) return
+      setOfflineFallback(snapshot)
+      if (snapshot) {
+        setOfflineMeta({
+          savedAt: snapshot.savedAt,
+          examCount: snapshot.exams.filter((e) => !e.deleted_at).length,
+        })
+      }
+      setOfflineResolved(true)
+    })
+    return () => {
+      active = false
+    }
+  }, [isOnline, sessionLoading, user?.id])
+
+  useEffect(() => {
+    if (!user?.id) return
+    let active = true
+    void getOfflineSnapshotMeta(user.id).then((meta) => {
+      if (active && meta) {
+        setOfflineMeta({ savedAt: meta.savedAt, examCount: meta.examCount })
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [user?.id])
+
+  const syncOfflineSnapshotNow = useCallback(async (): Promise<boolean> => {
+    const activeProfile = profileQuery.data
+    const activeMembership = membershipQuery.data
+    const activeProfiles = profilesQuery.data
+    if (!isOnline || !activeProfile || !activeMembership || !activeProfiles?.length) return false
+
+    const payload = await loadOfflineSyncPayload(activeMembership.space_id)
+    const savedAt = new Date().toISOString()
+    await saveOfflineSnapshot({
+      schemaVersion: 1,
+      userId: activeProfile.id,
+      savedAt,
+      profile: activeProfile,
+      membership: activeMembership,
+      spaceSettings: spaceSettingsQuery.data ?? null,
+      profiles: activeProfiles,
+      exams: payload.exams,
+      subjectScores: payload.subjectScores,
+      notes: payload.notes,
+      stamps: payload.stamps,
+      goals: payload.goals,
+      countdowns: payload.countdowns,
+    })
+    setOfflineMeta({ savedAt, examCount: payload.exams.length })
+    return true
+  }, [isOnline, membershipQuery.data, profileQuery.data, profilesQuery.data, spaceSettingsQuery.data])
+
+  useEffect(() => {
+    if (!isOnline || !user || !profileQuery.data || !membershipQuery.data || !profilesQuery.data?.length) return
+    if (syncedUserRef.current === user.id) return
+    const timer = window.setTimeout(() => {
+      syncedUserRef.current = user.id
+      void syncOfflineSnapshotNow().catch(() => {
+        syncedUserRef.current = null
+      })
+    }, 1500)
+    return () => window.clearTimeout(timer)
+  }, [isOnline, membershipQuery.data, profileQuery.data, profilesQuery.data, syncOfflineSnapshotNow, user])
+
+  const resolvedProfile = profileQuery.data ?? (!isOnline ? offlineFallback?.profile ?? null : null)
+  const resolvedMembership = membershipQuery.data ?? (!isOnline ? offlineFallback?.membership ?? null : null)
+  const resolvedProfiles = profilesQuery.data?.length
+    ? profilesQuery.data
+    : !isOnline && offlineFallback?.profiles.length
+      ? offlineFallback.profiles
+      : []
+  const resolvedSpaceSettings = spaceSettingsQuery.data ?? (!isOnline ? offlineFallback?.spaceSettings ?? null : null)
+  const isOfflineReadOnly = Boolean(!isOnline && resolvedProfile && resolvedMembership)
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
       user,
-      profile: profileQuery.data ?? null,
-      membership: membershipQuery.data ?? null,
-      spaceSettings: spaceSettingsQuery.data ?? null,
-      profiles: profilesQuery.data ?? [],
+      profile: resolvedProfile,
+      membership: resolvedMembership,
+      spaceSettings: resolvedSpaceSettings,
+      profiles: resolvedProfiles,
       loading:
-        sessionLoading ||
-        Boolean(user && (profileQuery.isLoading || membershipQuery.isLoading || profilesQuery.isLoading)),
+        isOfflineReadOnly
+          ? false
+          : !isOnline && !offlineResolved
+            ? true
+            : sessionLoading ||
+              Boolean(user && (profileQuery.isLoading || membershipQuery.isLoading || profilesQuery.isLoading)),
       configured: isSupabaseConfigured,
+      isOnline,
+      isOfflineReadOnly,
+      offlineSnapshotAt: offlineMeta.savedAt,
+      offlineSnapshotExamCount: offlineMeta.examCount,
+      syncOfflineSnapshotNow,
       refreshIdentity: async () => {
         await Promise.all([
           profileQuery.refetch(),
@@ -114,18 +263,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       session,
       user,
-      profileQuery.data,
+      resolvedProfile,
+      resolvedMembership,
+      resolvedSpaceSettings,
+      resolvedProfiles,
+      isOfflineReadOnly,
+      isOnline,
+      offlineResolved,
+      sessionLoading,
       profileQuery.isLoading,
       profileQuery.refetch,
-      membershipQuery.data,
+      membershipQuery.data?.space_id,
       membershipQuery.isLoading,
       membershipQuery.refetch,
-      spaceSettingsQuery.data,
       spaceSettingsQuery.refetch,
-      profilesQuery.data,
       profilesQuery.isLoading,
       profilesQuery.refetch,
-      sessionLoading,
+      offlineMeta.savedAt,
+      offlineMeta.examCount,
+      syncOfflineSnapshotNow,
     ],
   )
 

@@ -1,4 +1,5 @@
 import { invalidateAvatarCache } from './avatarCache'
+import { clearOfflineSnapshots } from './offlineSnapshot'
 
 /**
  * Removes data the app can safely recreate locally. User records and browser
@@ -10,6 +11,12 @@ export async function clearWebsiteCache(): Promise<void> {
     invalidateAvatarCache()
   } catch {
     // Storage can be unavailable in private or restricted browser contexts.
+  }
+
+  try {
+    await clearOfflineSnapshots()
+  } catch {
+    // Offline snapshot cleanup is best-effort.
   }
 
   if (typeof window !== 'undefined' && 'caches' in window) {

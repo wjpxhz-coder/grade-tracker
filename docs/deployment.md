@@ -9,7 +9,7 @@
    - Project URL，例如 `https://<project-ref>.supabase.co`；
    - publishable key（旧项目也可能显示 legacy `anon` key）；
    - secret key（旧项目也可能显示 legacy `service_role` key）。
-3. 在 Authentication 的 URL 配置中，将 Site URL 设置为最终 Pages 地址，例如 `https://<owner>.github.io/<repo>/`。
+3. 在 Authentication 的 URL 配置中，将 Site URL 设置为线上自定义域名 `https://chengji.kdns.fr/`（可在 Redirect URLs 中同时保留本地 `http://localhost:5173` 与备用地址）。
 4. 在 Authentication 的 Email provider 设置中关闭“允许新用户注册”。本项目的两个账号由管理员脚本创建，不提供前台注册。
 
 publishable key 会出现在网页源码中，这是预期行为；secret/service-role key 能绕过 RLS，绝不能进入前端、GitHub 变量、Actions 日志或提交记录。
@@ -60,10 +60,9 @@ npx supabase db push
 
 迁移完成后，在 Dashboard 检查：
 
-- 业务表均已启用 RLS；
-- 附件 bucket 存在且为 private；
-- `save_exam`、`soft_delete_exam`、`restore_exam` 等数据库函数存在；
-- 回收站永久清理所需的数据库函数存在。
+- 业务表均已启用 RLS（含核心表、`ai_attachment_insights`、`ai_mistake_resolutions`、`ai_growth_letters`、`exam_stamps`、`space_goals`、`exam_countdowns`）；
+- `exam-attachments` 与 `profile-avatars` bucket 存在且均为 private；
+- `save_exam`、`soft_delete_exam`、`restore_exam`、`update_my_profile`、`update_space_exam_defaults`、`permanently_delete_exam`/`attachment`/`note`、`list_stale_orphan_avatars` 等数据库函数存在；
 - `purge-deleted-daily` Cron 已存在（Vault 未配置前会跳过调用）。
 
 ## 4. 初始化固定双账号
@@ -94,15 +93,25 @@ npm run bootstrap:users
 
 不要在浏览器控制台、在线 SQL 编辑器或 GitHub Actions 中运行初始化脚本。脚本所需 secret key 只保留在受信任的管理员电脑上。
 
-## 5. 部署并调度永久清理
+## 5. 部署 Edge Functions 与调度永久清理
 
-数据库迁移不会替你保存项目 URL 或清理口令。先部署仓库中的 `purge-deleted` Edge Function：
+数据库迁移不会替你保存项目 URL、清理口令或 AI 模型接口密钥。当前仓库共包含 4 个 Edge Functions：
+
+1. **`purge-deleted`**（每日自动永久清理 30 天到期软删除内容）
+2. **`analyze-exam-images`**（试卷图片结构化 AI 错题分析）
+3. **`scan-exam-scores`**（拍卷即建档成绩识别）
+4. **`generate-growth-letter`**（AI 阶段成长来信生成）
+
+先设置 `PURGE_CRON_SECRET` 以及 AI 所需 Secrets（详见 [`supabase/README.md`](../supabase/README.md)），再用 `--use-api` 依次部署（无需 Docker）：
 
 ```powershell
 $env:PURGE_CRON_SECRET = Read-Host -MaskInput "粘贴 .env.local 中的 PURGE_CRON_SECRET"
 npx supabase secrets set "PURGE_CRON_SECRET=$env:PURGE_CRON_SECRET"
 Remove-Item Env:PURGE_CRON_SECRET
 npx supabase functions deploy purge-deleted --use-api
+npx supabase functions deploy analyze-exam-images --use-api
+npx supabase functions deploy scan-exam-scores --use-api
+npx supabase functions deploy generate-growth-letter --use-api
 ```
 
 `--use-api` 让托管平台完成打包，因此这一步同样不需要 Docker。口令通过遮罩提示读取，实际值不会写入命令历史。

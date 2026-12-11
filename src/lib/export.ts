@@ -12,6 +12,8 @@ export interface ExportReflection {
   authorName: string;
   createdAt: string;
   content: string;
+  parentNoteId?: string | null;
+  stamps?: string[];
 }
 
 export interface ExportAttachment {
@@ -29,6 +31,7 @@ export interface DataExportInput<TData = unknown, TAttachmentManifest = unknown>
   reflections?: readonly ExportReflection[];
   attachmentManifest?: TAttachmentManifest;
   attachments?: readonly ExportAttachment[];
+  manifestCounts?: Readonly<Record<string, number>>;
 }
 
 export interface DataExportManifest {
@@ -38,6 +41,7 @@ export interface DataExportManifest {
   csv_file_count: number;
   reflection_count: number;
   attachment_count: number;
+  counts?: Readonly<Record<string, number>>;
 }
 
 export interface DataExportArchive {
@@ -218,19 +222,39 @@ function json(value: unknown): string {
 
 function reflectionsToMarkdown(reflections: readonly ExportReflection[]): string {
   if (reflections.length === 0) return "# 心得\n\n暂无心得。\n";
+  const topNotes: ExportReflection[] = [];
+  const repliesByParent = new Map<string, ExportReflection[]>();
+  for (const item of reflections) {
+    if (item.parentNoteId) {
+      const list = repliesByParent.get(item.parentNoteId) ?? [];
+      list.push(item);
+      repliesByParent.set(item.parentNoteId, list);
+    } else {
+      topNotes.push(item);
+    }
+  }
+
   return [
     "# 心得",
     "",
-    ...reflections.flatMap((reflection) => [
-      `## ${reflection.examName}`,
-      "",
-      `- 作者：${reflection.authorName}`,
-      `- 时间：${reflection.createdAt}`,
-      `- 记录 ID：${reflection.id}`,
-      "",
-      reflection.content,
-      "",
-    ]),
+    ...topNotes.flatMap((reflection) => {
+      const lines = [
+        `## ${reflection.examName}`,
+        "",
+        `- 作者：${reflection.authorName}`,
+        `- 时间：${reflection.createdAt}`,
+        `- 记录 ID：${reflection.id}`,
+      ];
+      if (reflection.stamps?.length) {
+        lines.push(`- 伴侣印章：${reflection.stamps.join("；")}`);
+      }
+      lines.push("", reflection.content, "");
+      const replies = repliesByParent.get(reflection.id) ?? [];
+      for (const reply of replies) {
+        lines.push(`> **回复（${reply.authorName} · ${reply.createdAt}）**：${reply.content}`, "");
+      }
+      return lines;
+    }),
   ].join("\n");
 }
 
@@ -253,6 +277,7 @@ export async function buildDataExportArchive<TData, TAttachmentManifest = unknow
     csv_file_count: csvFiles.length,
     reflection_count: reflections.length,
     attachment_count: attachments.length,
+    ...(input.manifestCounts ? { counts: input.manifestCounts } : {}),
   };
 
   const entries: ZipEntry[] = [

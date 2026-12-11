@@ -1,6 +1,6 @@
 # Supabase 后端部署与清理任务
 
-本目录包含数据库迁移、`purge-deleted` 与 `analyze-exam-images` Edge Function。正式项目应按以下顺序执行：迁移、初始化双账号、部署函数、配置 Function/Vault secrets、验证功能与 Cron。
+本目录包含数据库迁移以及 4 个 Edge Functions：`purge-deleted`、`analyze-exam-images`、`scan-exam-scores` 和 `generate-growth-letter`。正式项目应按以下顺序执行：迁移、初始化双账号、部署函数、配置 Function/Vault secrets、验证功能与 Cron。
 
 ## 应用迁移
 
@@ -132,9 +132,12 @@ limit 20;
 
 清理函数先原子认领超过 30 天的软删除考试或附件，删除其 Storage 对象，成功后才硬删除数据库行；单独删除的心得及其审计快照也会到期清除。它还会回收上传中断后超过 24 小时、没有附件元数据引用的 Storage 孤儿对象。认领期间恢复操作会返回 `purge_in_progress`；失败认领会主动释放，意外中断的认领会在一小时后自动过期。
 
-## 部署 AI 图片摘要函数
+## 部署 AI Edge Functions（图片摘要 / 拍卷录分 / 成长来信）
 
-`analyze-exam-images` 固定使用 `agnes-2.5-flash` 和提示词版本 `exam-image-summary-v1`。它先用调用者 JWT 与 RLS 读取未删除考试、附件及私有 Storage 对象，再由函数计算文件 SHA-256；只有通过这些检查后，service role 才会写入 `ai_attachment_insights`。浏览器账号只有该表的读取权限，不能伪造 AI 摘要。
+`analyze-exam-images`、`scan-exam-scores` 与 `generate-growth-letter` 均固定使用 `agnes-2.5-flash` 与同一个模型网关配置：
+- `analyze-exam-images`（`exam-image-summary-v1`）：先用调用者 JWT 与 RLS 读取未删除考试、附件及私有 Storage 对象并计算文件 SHA-256，校验通过后写入 `ai_attachment_insights`。
+- `scan-exam-scores`：解析用户上传的 1~2 张成绩单/试卷图，提取总分与分科结构用于快速建档预填（不写库）。
+- `generate-growth-letter`：仅基于已有的考试记录、心得与 AI 摘要摘要文本生成阶段成长来信，并持久化到 `ai_growth_letters`。
 
 请先撤销任何曾粘贴到聊天、日志或源码中的 API key，并重新生成新 key。不要把 key 写入 `.env.local`、迁移、前端变量或本文件。推荐在 Supabase Dashboard 的 Edge Functions Secrets 中配置：
 
@@ -142,16 +145,18 @@ limit 20;
 NEWAPI_BASE_URL=https://apihub.agnes-ai.com/v1
 NEWAPI_API_KEY=REPLACE_WITH_A_NEW_SECRET
 NEWAPI_API_MODE=chat
-AI_ANALYSIS_ALLOWED_ORIGINS=https://wjpxhz-coder.github.io,http://localhost:5173,http://localhost:4173
+AI_ANALYSIS_ALLOWED_ORIGINS=https://chengji.kdns.fr,https://wjpxhz-coder.github.io,http://localhost:5173,http://localhost:4173
 AI_ANALYSIS_DAILY_LIMIT=30
 ```
 
 其中 `NEWAPI_BASE_URL` 可填写站点根地址、以 `/v1` 结尾的地址，或完整的 `/v1/responses` 地址；函数会安全拼接端点。线上地址必须使用 HTTPS。`NEWAPI_API_MODE` 只能是 `responses` 或 `chat`，省略时默认为 `responses`；建议先用不含真实成绩的合成图片探测代理兼容性，如果代理虽然暴露 Responses 路由却不完整支持所需字段，再固定为 `chat`，不要拿真实整图反复试错。`AI_ANALYSIS_ALLOWED_ORIGINS` 是逗号分隔的浏览器 Origin，不要包含路径。`AI_ANALYSIS_DAILY_LIMIT` 为单用户每日最大模型调用次数（默认 30），用于防止 `force=true` 滥用消耗资费。非法 URL 或 API mode 会返回 `server_not_configured`。
 
-部署：
+部署 3 个 AI 函数：
 
 ```powershell
 npx supabase functions deploy analyze-exam-images --use-api
+npx supabase functions deploy scan-exam-scores --use-api
+npx supabase functions deploy generate-growth-letter --use-api
 ```
 
 函数请求体：
@@ -192,6 +197,8 @@ npx supabase functions deploy analyze-exam-images --use-api
 - `shared` 考试允许空间内双方共同维护；`private` 只允许 `student_id` 本人读取和维护。
 - 未删除心得双方可读，但只有 `author_id` 能新增后修改、删除、查看或恢复自己已删除的心得。
 - Storage bucket 始终为 private，访问由路径内的 `space_id/exam_id` 与数据库权限共同校验。
-- `ai_attachment_insights` 对可见考试只读；只有完成 JWT/RLS 校验的 Edge Function 能写入，缓存键为实际文件 SHA-256、模型和提示词版本。
-- `ai_analysis_rate_limits` 与原子函数限制每位用户单日模型调用次数（默认 30 次），防止 `force=true` 恶意滥用或高频消耗外部 API 资金。
+- `ai_attachment_insights` 与 `ai_growth_letters` 对可见考试只读（`ai_growth_letters` 另校对 `source_exam_ids` 不泄露私密考试）；只有完成 JWT/RLS 校验的 Edge Function 能写入。
+- `exam_stamps` 限制仅能由 `author_id = auth.uid()` 新增/更新/删除；`exam_notes.parent_note_id` 限制同场考试、父心得未删除且最多 1 级回复；`audit_events` 扩展覆盖 `'exam_stamp'` 并对心得正文脱敏。
+- `spaces` 保存共享默认配置（仅 `update_space_exam_defaults` RPC 可写）；`space_goals` 与 `exam_countdowns` 仅空间成员可读写。
+- `ai_analysis_rate_limits` 已撤销客户端权限，由 `check_and_increment_ai_usage` 原子函数限额（默认每日 30 次）。
 - `save_exam`、删除和恢复都以 `version` 做乐观锁；冲突返回稳定消息 `version_conflict`。
