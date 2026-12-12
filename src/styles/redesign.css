@@ -416,6 +416,117 @@ time,
 .login-card__hint { margin: 13px 14px 0; color: var(--muted); font-size: .75rem; line-height: 1.55; text-align: center; }
 .login-loading { display: flex; align-items: center; justify-content: center; gap: 9px; min-height: 150px; color: var(--muted); }
 
+/* Cloudflare Turnstile verification field */
+.turnstile-field {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.login-turnstile {
+  margin-top: 16px;
+}
+
+.settings-turnstile {
+  max-width: 420px;
+  margin-top: 6px;
+}
+
+.turnstile-field__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.turnstile-field__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--field-label);
+  font-size: .8125rem;
+  font-weight: 650;
+}
+
+.turnstile-field__state {
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.turnstile-field__state--ok {
+  color: var(--sage-dark);
+}
+
+.turnstile-field__state--warn {
+  color: var(--warning);
+}
+
+.turnstile-field__stage {
+  position: relative;
+  min-height: 67px;
+  overflow-x: auto;
+}
+
+.turnstile-field__widget {
+  width: 100%;
+  min-height: 65px;
+}
+
+.turnstile-field__loading,
+.turnstile-field__fallback {
+  display: flex;
+  min-height: 65px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px dashed var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: .8125rem;
+}
+
+.turnstile-field__loading {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.turnstile-field__error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: .75rem;
+  line-height: 1.5;
+}
+
+.turnstile-field__retry {
+  display: inline-flex;
+  min-height: 30px;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid var(--danger-border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--danger);
+  font-size: .75rem;
+  font-weight: 650;
+}
+
+.turnstile-field__retry:hover {
+  background: var(--surface-soft);
+}
+
 .setup-notice {
   margin-bottom: 22px;
   padding: 16px;

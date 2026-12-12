@@ -41,9 +41,18 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
         run: |
-          if [[ -z "$VITE_SUPABASE_URL" || -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ]]; then
-            echo "::error::Set the VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY repository variables before deploying."
+          if [[ -z "$VITE_SUPABASE_URL" || -z "$VITE_SUPABASE_PUBLISHABLE_KEY" || -z "$VITE_TURNSTILE_SITE_KEY" ]]; then
+            echo "::error::Set the VITE_SUPABASE_URL, VITE_SUPABASE_PUBLISHABLE_KEY, and VITE_TURNSTILE_SITE_KEY repository variables before deploying."
+            exit 1
+          fi
+          if [[ "$VITE_TURNSTILE_SITE_KEY" == *REPLACE_ME* || "$VITE_TURNSTILE_SITE_KEY" == *YOUR_SITEKEY* || "$VITE_TURNSTILE_SITE_KEY" == *YOUR_TURNSTILE* ]]; then
+            echo "::error::VITE_TURNSTILE_SITE_KEY still contains a placeholder value."
+            exit 1
+          fi
+          if (( ${#VITE_TURNSTILE_SITE_KEY} > 32 )); then
+            echo "::error::VITE_TURNSTILE_SITE_KEY looks too long for a Turnstile site key; make sure you did not paste the secret key."
             exit 1
           fi
 
@@ -52,6 +61,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_TURNSTILE_SITE_KEY: ${{ vars.VITE_TURNSTILE_SITE_KEY }}
           VITE_BASE_PATH: '/'
 
       - name: Upload Pages artifact

@@ -4,7 +4,8 @@
 
 本项目真正的安全边界是 Supabase Auth、数据库 RLS 和 Storage policy，不是登录页上显示的昵称或别名。
 
-- `VITE_SUPABASE_URL` 和 `VITE_SUPABASE_PUBLISHABLE_KEY` 是公开客户端配置。
+- `VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` 和 `VITE_TURNSTILE_SITE_KEY` 是公开客户端配置。
+- Cloudflare Turnstile 的 **Secret Key** 仅保存在 Supabase Auth 服务端的 Attack Protection 配置中，严禁添加 `VITE_` 前缀、写入前端仓库或配置为 GitHub Actions 变量。
 - `SUPABASE_SERVICE_ROLE_KEY`/secret key 可绕过 RLS，只能保存在管理员本机的 `.env.local` 或受控密码库。
 - `PURGE_CRON_SECRET` 是至少 32 字符的独立机器间口令，应只保存在 Function Secrets 和 Vault；它不能复用账号口令或 `service_role`。
 - 每次修改 RLS 后，至少用匿名窗口、两个正式账号和一个无成员资格的测试账号验证读写边界；测试账号验证完成后立即删除。
@@ -71,7 +72,7 @@ Supabase Admin API 的密码更新必须只在可信服务端或本机环境执�
 ## 发布与故障处理
 
 - GitHub Actions 只有在安装、类型检查、测试和构建全部成功后才发布新版本；失败时先查看最早失败的步骤。
-- 页面空白但构建成功时，先核对两个 Repository variables，再检查构建日志中的 `VITE_BASE_PATH` 相关错误；不要在 issue 或截图中暴露真实数据。
+- 页面空白但构建成功时，先核对三个 Repository variables，再检查构建日志中的 `VITE_BASE_PATH` 相关错误；不要在 issue 或截图中暴露真实数据。
 - 数据请求返回 401 时重新登录；返回 403 时检查共享空间成员关系和 RLS，不要为“临时修复”关闭 RLS。
 - 同时编辑出现版本冲突时重新载入并人工合并，不要绕过版本号强制覆盖。
 - Supabase 免费项目暂停或额度接近上限时，先导出完整 ZIP/分卷组，再按 Dashboard 指引恢复或升级；不要直接清空 Storage。

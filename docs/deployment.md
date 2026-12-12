@@ -28,6 +28,7 @@ Copy-Item .env.example .env.local
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
+VITE_TURNSTILE_SITE_KEY=0x4AAAAAA_REPLACE_ME
 SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=sb_secret_REPLACE_ME
 PURGE_CRON_SECRET=replace-with-a-separate-long-random-secret
@@ -137,10 +138,12 @@ order by jobid;
 2. 打开 **Settings > Secrets and variables > Actions > Variables**，添加：
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_PUBLISHABLE_KEY`
-3. 打开 **Settings > Pages**，将 Source 设为 **GitHub Actions**。
-4. 在 **Actions** 页面运行 `Deploy to GitHub Pages`，或再次推送 `main`。
+   - `VITE_TURNSTILE_SITE_KEY`（Cloudflare Turnstile 公开 Site Key；切勿在此填写 Secret Key）
+3. 在 Supabase Dashboard 的 **Authentication > Attack Protection > Bot and Abuse Protection** 中（或通过设置 `SUPABASE_AUTH_CAPTCHA_SECRET` 环境变量执行 `npx supabase config push`）启用 **Cloudflare Turnstile** 并配置对应的 Secret Key。建议先完成含 `VITE_TURNSTILE_SITE_KEY` 的前端部署，再启用 Supabase Auth 服务端强制校验，以免发布窗口期内线上旧页无法登录。
+4. 打开 **Settings > Pages**，将 Source 设为 **GitHub Actions**。
+5. 在 **Actions** 页面运行 `Deploy to GitHub Pages`，或再次推送 `main`。
 
-这两个值是公开的客户端配置，应使用 Repository variables，而不是把管理 secret 放入 Pages 构建。工作流若检测到变量为空会直接失败。
+上述三个 `VITE_*` 变量均为公开客户端配置，应使用 Repository variables，而不是把管理 secret 或 Turnstile Secret Key 放入 Pages 构建。工作流若检测到变量为空会直接失败。
 
 成功后检查：
 

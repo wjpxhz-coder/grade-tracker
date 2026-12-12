@@ -84,3 +84,7 @@ export function useTheme(): ThemeContextValue {
   if (!value) throw new Error('useTheme must be used inside ThemeProvider')
   return value
 }
+
+export function useOptionalTheme(): ThemeContextValue | null {
+  return useContext(ThemeContext)
+}

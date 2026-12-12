@@ -134,12 +134,29 @@ export async function listLoginProfiles(): Promise<LoginProfile[]> {
   return (data ?? []) as LoginProfile[]
 }
 
-export async function signIn(loginEmail: string, password: string): Promise<void> {
+function isCaptchaError(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false
+  if (error.code === 'captcha_failed') return true
+  return /captcha|turnstile/i.test(error.message ?? '')
+}
+
+export async function signIn(
+  loginEmail: string,
+  password: string,
+  captchaToken?: string,
+): Promise<void> {
+  const trimmedToken = captchaToken?.trim()
   const { error } = await supabase.auth.signInWithPassword({
     email: loginEmail,
     password,
+    ...(trimmedToken ? { options: { captchaToken: trimmedToken } } : {}),
   })
-  if (error) fail('登录失败，请检查口令', error)
+  if (error) {
+    if (isCaptchaError(error)) {
+      throw new Error('安全验证未通过或已过期，请重新完成验证后再登录。')
+    }
+    fail('登录失败，请检查口令', error)
+  }
 }
 
 export async function signOut(): Promise<void> {
@@ -159,6 +176,7 @@ export async function updateMyPassword(
   loginEmail: string,
   currentPassword: string,
   newPassword: string,
+  captchaToken?: string,
 ): Promise<void> {
   if (isBrowserOffline()) {
     throw new Error('当前处于离线状态，修改口令需要联网验证。')
@@ -176,11 +194,16 @@ export async function updateMyPassword(
     throw new Error('新口令不能与当前口令相同。')
   }
 
+  const trimmedToken = captchaToken?.trim()
   const verify = await supabase.auth.signInWithPassword({
     email: loginEmail.trim(),
     password: currentPassword,
+    ...(trimmedToken ? { options: { captchaToken: trimmedToken } } : {}),
   })
   if (verify.error) {
+    if (isCaptchaError(verify.error)) {
+      throw new Error('安全验证未通过或已过期，请重新完成验证后再试。')
+    }
     throw new Error('当前口令不正确，请检查后再试。')
   }
 

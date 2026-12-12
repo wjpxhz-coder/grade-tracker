@@ -6,6 +6,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog'
 import { DataImportWizardModal, type ImportWizardTab } from '../components/DataImportWizardModal'
 import { PageHeader } from '../components/PageHeader'
 import { ProfileAvatar } from '../components/ProfileAvatar'
+import { TurnstileWidget, type TurnstileWidgetHandle } from '../components/TurnstileWidget'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { useTheme, type ThemePreference } from '../contexts/ThemeContext'
@@ -30,6 +31,7 @@ import { validateImageFile } from '../lib/image'
 import { clearWebsiteCache } from '../lib/cache'
 import { reloadLatestVersion } from '../lib/recovery'
 import { SUBJECT_CODES, type SubjectCode } from '../lib/score'
+import { isTurnstileConfigured } from '../lib/turnstile'
 
 const FREE_STORAGE_BYTES = 1024 ** 3
 const MAX_EXPORT_PART_BYTES = 180 * 1024 ** 2
@@ -86,7 +88,11 @@ export function SettingsPage() {
   const [currentPassword, setCurrentPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordCaptchaToken, setPasswordCaptchaToken] = useState('')
   const [savingPassword, setSavingPassword] = useState(false)
+  const turnstileEnabled = isTurnstileConfigured()
+  const passwordTurnstileRef = useRef<TurnstileWidgetHandle | null>(null)
+  const savingPasswordRef = useRef(false)
   const [defaultParticipantCount, setDefaultParticipantCount] = useState('1400')
   const [defaultSubjectScores, setDefaultSubjectScores] = useState<Record<SubjectCode, string>>(
     () => Object.fromEntries(SUBJECT_CODES.map((code) => [code, String(DEFAULT_SUBJECT_FULL_SCORES[code])])) as Record<SubjectCode, string>,
@@ -216,6 +222,7 @@ export function SettingsPage() {
 
   async function handleChangePassword(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (savingPasswordRef.current) return
     if (isOnline === false) {
       showToast('当前处于离线状态，无法修改登录口令。', 'error')
       return
@@ -228,11 +235,20 @@ export function SettingsPage() {
       showToast('新口令长度至少需要 8 位。', 'error')
       return
     }
+    if (newPassword === currentPassword) {
+      showToast('新口令不能与当前口令相同。', 'error')
+      return
+    }
     if (newPassword !== confirmPassword) {
       showToast('两次输入的新口令不一致，请检查。', 'error')
       return
     }
+    if (turnstileEnabled && !passwordCaptchaToken) {
+      showToast('请先完成安全验证后再修改口令。', 'error')
+      return
+    }
 
+    savingPasswordRef.current = true
     setSavingPassword(true)
     try {
       let email = user?.email?.trim() ?? ''
@@ -240,7 +256,11 @@ export function SettingsPage() {
         const loginProfiles = await listLoginProfiles()
         email = loginProfiles.find((p) => p.id === profile.id || p.login_alias === profile.login_alias)?.login_email ?? ''
       }
-      await updateMyPassword(email, currentPassword, newPassword)
+      if (turnstileEnabled) {
+        await updateMyPassword(email, currentPassword, newPassword, passwordCaptchaToken)
+      } else {
+        await updateMyPassword(email, currentPassword, newPassword)
+      }
       setCurrentPassword('')
       setNewPassword('')
       setConfirmPassword('')
@@ -248,6 +268,11 @@ export function SettingsPage() {
     } catch (error) {
       showToast(error instanceof Error ? error.message : '修改口令失败', 'error')
     } finally {
+      if (turnstileEnabled) {
+        setPasswordCaptchaToken('')
+        passwordTurnstileRef.current?.reset()
+      }
+      savingPasswordRef.current = false
       setSavingPassword(false)
     }
   }
@@ -569,11 +594,24 @@ export function SettingsPage() {
                 />
               </label>
             </div>
+            {turnstileEnabled ? (
+              <TurnstileWidget
+                ref={passwordTurnstileRef}
+                action="change-password"
+                onTokenChange={setPasswordCaptchaToken}
+                offline={isOnline === false}
+                className="settings-turnstile"
+              />
+            ) : null}
             <div className="settings-action-row">
               <span className={`password-strength password-strength--${passwordStrength.tone}`}>
                 {isOnline === false ? '离线状态下暂不支持修改口令' : passwordStrength.text}
               </span>
-              <button className="button button--primary" type="submit" disabled={savingPassword || isOnline === false}>
+              <button
+                className="button button--primary"
+                type="submit"
+                disabled={savingPassword || isOnline === false || (turnstileEnabled && !passwordCaptchaToken)}
+              >
                 {savingPassword ? <LoaderCircle className="spin" size={16} /> : <KeyRound size={16} />}
                 {savingPassword ? '正在修改…' : '更新登录口令'}
               </button>
