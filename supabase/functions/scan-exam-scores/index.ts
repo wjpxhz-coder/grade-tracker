@@ -13,7 +13,8 @@ const PROMPT_VERSION = "scan-exam-scores-v1";
 const MAX_IMAGES = 2;
 const MAX_REQUEST_BYTES = 3_400_000;
 const MAX_PROVIDER_RESPONSE_BYTES = 1_024 * 1024;
-const PROVIDER_TIMEOUT_MS = 50_000;
+const PROVIDER_TIMEOUT_MS = 55_000;
+const MAX_OUTPUT_TOKENS = 8192;
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://chengji.kdns.fr",
@@ -447,7 +448,7 @@ Deno.serve(async (request) => {
         format: { type: "json_schema", name: "scan_exam_scores", strict: true, schema: SCAN_SCHEMA },
       },
       reasoning: { effort: "low" },
-      max_output_tokens: 1800,
+      max_output_tokens: MAX_OUTPUT_TOKENS,
       store: false,
     });
 
@@ -467,8 +468,8 @@ Deno.serve(async (request) => {
         type: "json_schema",
         json_schema: { name: "scan_exam_scores", strict: true, schema: SCAN_SCHEMA },
       },
-      max_tokens: 2048,
-      max_completion_tokens: 2048,
+      max_tokens: MAX_OUTPUT_TOKENS,
+      max_completion_tokens: MAX_OUTPUT_TOKENS,
       store: false,
     });
 
@@ -498,6 +499,11 @@ Deno.serve(async (request) => {
       return jsonResponse(request, { error: error.code }, error.status);
     }
     if (error instanceof ProviderError) {
+      console.warn("scan-exam-scores provider error", {
+        code: error.code,
+        httpStatus: error.httpStatus,
+        providerCode: error.providerCode || undefined,
+      });
       return jsonResponse(request, { error: error.code }, 502);
     }
     console.error("scan-exam-scores failed", { code: "internal_error" });

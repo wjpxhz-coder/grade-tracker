@@ -16,6 +16,7 @@ const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_REQUEST_BYTES = 32 * 1024;
 const MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024;
 const PROVIDER_TIMEOUT_MS = 55_000;
+const MAX_OUTPUT_TOKENS = 8192;
 const REQUEST_BUDGET_MS = 115_000;
 const MIN_ATTEMPT_BUDGET_MS = 15_000;
 
@@ -744,7 +745,7 @@ function responsesPayload(dataUrl: string): JsonRecord {
       },
     },
     reasoning: { effort: "low" },
-    max_output_tokens: 1800,
+    max_output_tokens: MAX_OUTPUT_TOKENS,
     store: false,
   };
 }
@@ -770,8 +771,8 @@ function chatPayload(dataUrl: string): JsonRecord {
         schema: INSIGHT_SCHEMA,
       },
     },
-    max_tokens: 2048,
-    max_completion_tokens: 2048,
+    max_tokens: MAX_OUTPUT_TOKENS,
+    max_completion_tokens: MAX_OUTPUT_TOKENS,
     store: false,
   };
 }

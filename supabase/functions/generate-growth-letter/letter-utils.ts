@@ -214,6 +214,10 @@ export function buildLetterDigestPayload(options: {
   };
 
   let promptPayloadJson = JSON.stringify(digest);
+  while (promptPayloadJson.length > 12_500 && digest.exams_chronological.length > 1) {
+    digest.exams_chronological.shift();
+    promptPayloadJson = JSON.stringify(digest);
+  }
   if (promptPayloadJson.length > 12_500) {
     promptPayloadJson = promptPayloadJson.slice(0, 12_500);
   }
@@ -248,14 +252,14 @@ function requireTextList(
 export function validateGrowthLetterContent(value: unknown): GrowthLetterContent {
   if (!isRecord(value)) throw new Error("invalid_provider_response");
   return {
-    title: requireText(value.title, 120),
-    salutation: requireText(value.salutation, 80),
-    opening: requireText(value.opening, 900),
-    highlights: requireTextList(value.highlights, 1, 5, 220),
-    growth_patterns: requireTextList(value.growth_patterns, 1, 5, 220),
-    gentle_reminders: requireTextList(value.gentle_reminders, 1, 5, 220),
-    next_steps: requireTextList(value.next_steps, 1, 4, 220),
-    closing: requireText(value.closing, 240),
-    postscript: requireText(value.postscript, 240),
+    title: requireText(value.title, 160),
+    salutation: requireText(value.salutation, 120),
+    opening: requireText(value.opening, 1500),
+    highlights: requireTextList(value.highlights, 1, 6, 360),
+    growth_patterns: requireTextList(value.growth_patterns, 1, 6, 360),
+    gentle_reminders: requireTextList(value.gentle_reminders, 1, 6, 360),
+    next_steps: requireTextList(value.next_steps, 1, 6, 360),
+    closing: requireText(value.closing, 400),
+    postscript: requireText(value.postscript, 400),
   };
 }

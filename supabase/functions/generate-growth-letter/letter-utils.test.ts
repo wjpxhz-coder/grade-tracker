@@ -104,5 +104,63 @@ describe("generate-growth-letter utils", () => {
     });
     expect(valid.title).toBe("致最近认真前行的你");
     expect(() => validateGrowthLetterContent({ title: "only title" })).toThrow();
+
+    const rich = validateGrowthLetterContent({
+      title: "在起伏里稳步向前的这一程",
+      salutation: "亲爱的小奚：",
+      opening: "这几场考试连起来看，你能清楚感觉到节奏越来越稳，哪怕偶尔有波动，也能很快把重心拉回到可控的题型上。",
+      highlights: ["高光一", "高光二", "高光三", "高光四", "高光五"],
+      growth_patterns: ["脉络一", "脉络二"],
+      gentle_reminders: ["提醒一", "提醒二"],
+      next_steps: ["步骤一", "步骤二", "步骤三", "步骤四", "步骤五"],
+      closing: "慢慢走，每一步都算数。",
+      postscript: "P.S. 记得考前早点休息。",
+    });
+    expect(rich.next_steps).toHaveLength(5);
+    expect(() => validateGrowthLetterContent({ ...rich, title: "字".repeat(161) })).toThrow();
+  });
+
+  it("keeps promptPayloadJson valid JSON when trimming oversized exam digests", () => {
+    const manyExams: ExamDigestInput[] = Array.from({ length: 20 }, (_, i) => ({
+      ...sampleExams[0],
+      id: `exam-${i}`,
+      title: `第${i + 1}次综合阶段检测与联考复盘记录`,
+      exam_date: `2026-10-${String(i + 1).padStart(2, "0")}`,
+    }));
+    const manyNotes = manyExams.flatMap((exam) => [
+      { exam_id: exam.id, content: "复盘笔记内容".repeat(25), updated_at: "2026-11-29T00:00:00Z" },
+      { exam_id: exam.id, content: "补充总结内容".repeat(25), updated_at: "2026-11-29T01:00:00Z" },
+      { exam_id: exam.id, content: "错题体会内容".repeat(25), updated_at: "2026-11-29T02:00:00Z" },
+    ]);
+    const manyInsights = manyExams.flatMap((exam) => [
+      {
+        exam_id: exam.id,
+        attachment_id: `att-${exam.id}-1`,
+        title: "试卷摘要",
+        summary: "这是一段比较长的试卷错题分析摘要。".repeat(8),
+        updated_at: "2026-11-29T00:00:00Z",
+        details: {
+          mistakes: [
+            { location: "第18题", likely_cause: "步骤跳步导致扣分".repeat(5) },
+            { location: "第20题", likely_cause: "分类讨论遗漏边界".repeat(5) },
+            { location: "第21题", likely_cause: "计算符号出错".repeat(5) },
+          ],
+          study_signals: ["计算稳定性提升".repeat(4), "审题圈画关键词".repeat(4)],
+        },
+      },
+    ]);
+
+    const payload = buildLetterDigestPayload({
+      studentName: "小奚",
+      periodKey: "all",
+      exams: manyExams,
+      subjectScores: [],
+      notes: manyNotes,
+      insights: manyInsights,
+      resolvedCount: 3,
+      totalMistakeCount: 10,
+    });
+    expect(payload.promptPayloadJson.length).toBeLessThanOrEqual(12_500);
+    expect(() => JSON.parse(payload.promptPayloadJson)).not.toThrow();
   });
 });

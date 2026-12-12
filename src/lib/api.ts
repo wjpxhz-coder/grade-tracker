@@ -96,7 +96,7 @@ const AI_ANALYSIS_ERROR_MESSAGES: Record<string, string> = {
   provider_timeout: 'AI 分析等待超时，请稍后重试。',
   provider_unreachable: '暂时无法连接 AI 服务，请稍后重试。',
   provider_refusal: 'AI 未能分析这张图片，请检查图片内容后重试。',
-  provider_incomplete: 'AI 返回的摘要不完整，请稍后重试。',
+  provider_incomplete: 'AI 返回内容不完整，请稍后重试。',
   invalid_provider_response: 'AI 返回内容无法保存，请稍后重试。',
   storage_download_failed: '无法读取原始图片，请重新上传或稍后重试。',
   invalid_image_size: '图片大小不符合分析要求，请重新上传后重试。',
