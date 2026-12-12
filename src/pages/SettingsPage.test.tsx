@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAuth } from '../contexts/AuthContext'
 import * as api from '../lib/api'
+import { resetTurnstileLoaderForTests, type TurnstileRenderOptions } from '../lib/turnstile'
 import { SettingsPage } from './SettingsPage'
 
 const showToastMock = vi.fn()
@@ -18,6 +19,7 @@ vi.mock('../contexts/ToastContext', () => ({
 
 vi.mock('../contexts/ThemeContext', () => ({
   useTheme: () => ({ preference: 'light', resolvedTheme: 'light', setPreference: vi.fn() }),
+  useOptionalTheme: () => ({ preference: 'light', resolvedTheme: 'light', setPreference: vi.fn() }),
 }))
 
 vi.mock('../hooks/usePwaInstall', () => ({
@@ -58,9 +60,13 @@ describe('SettingsPage', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+    resetTurnstileLoaderForTests()
+    delete window.turnstile
   })
 
   it('saves default participant count, syncs offline snapshot, updates password, and opens import wizard', async () => {
+    vi.stubEnv('VITE_TURNSTILE_SITE_KEY', '')
     vi.spyOn(api, 'getStorageUsage').mockResolvedValue({ used_bytes: 1024, file_count: 2 })
     const defaultsSpy = vi.spyOn(api, 'updateSpaceExamDefaults').mockResolvedValue({
       id: 'space-1',
@@ -102,5 +108,60 @@ describe('SettingsPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'CSV 批量导入' }))
     expect(screen.getByRole('dialog', { name: '数据导入与备份恢复' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '下载标准 CSV 模板' })).toBeInTheDocument()
+  })
+
+  it('requires Turnstile verification for password change when configured and resets after submit', async () => {
+    vi.stubEnv('VITE_TURNSTILE_SITE_KEY', '1x00000000000000000000AA')
+    const captured: { options: TurnstileRenderOptions | null } = { options: null }
+    const resetMock = vi.fn()
+    window.turnstile = {
+      render: vi.fn((_container: HTMLElement, options: TurnstileRenderOptions) => {
+        captured.options = options
+        return 'settings-pw-widget'
+      }),
+      reset: resetMock,
+      remove: vi.fn(),
+    }
+
+    vi.spyOn(api, 'getStorageUsage').mockResolvedValue({ used_bytes: 1024, file_count: 2 })
+    const passwordSpy = vi.spyOn(api, 'updateMyPassword').mockResolvedValue()
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter>
+          <SettingsPage />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.change(screen.getByLabelText('当前口令'), { target: { value: 'old-pass-123' } })
+    fireEvent.change(screen.getByLabelText('新口令'), { target: { value: 'NewStrongPass99!' } })
+    fireEvent.change(screen.getByLabelText('确认新口令'), { target: { value: 'NewStrongPass99!' } })
+
+    const submitButton = screen.getByRole('button', { name: '更新登录口令' })
+    expect(submitButton).toBeDisabled()
+
+    await waitFor(() => {
+      expect(captured.options).not.toBeNull()
+    })
+    expect(captured.options?.action).toBe('change-password')
+
+    act(() => {
+      captured.options?.callback?.('settings-turnstile-token')
+    })
+
+    expect(submitButton).toBeEnabled()
+    fireEvent.click(submitButton)
+
+    await waitFor(() => {
+      expect(passwordSpy).toHaveBeenCalledWith(
+        'sprout@example.com',
+        'old-pass-123',
+        'NewStrongPass99!',
+        'settings-turnstile-token',
+      )
+    })
+    expect(resetMock).toHaveBeenCalledWith('settings-pw-widget')
   })
 })

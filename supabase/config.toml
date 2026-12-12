@@ -11,6 +11,11 @@ additional_redirect_urls = [
 enable_signup = false
 enable_anonymous_sign_ins = false
 
+[auth.captcha]
+enabled = true
+provider = "turnstile"
+secret = "env(SUPABASE_AUTH_CAPTCHA_SECRET)"
+
 [auth.email]
 enable_signup = true
 

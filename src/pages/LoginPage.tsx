@@ -1,17 +1,23 @@
 import { useQuery } from '@tanstack/react-query'
 import { Eye, EyeOff, KeyRound, LoaderCircle, ShieldCheck, Sprout } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Navigate } from 'react-router-dom'
+import { TurnstileWidget, type TurnstileWidgetHandle } from '../components/TurnstileWidget'
 import { useAuth } from '../contexts/AuthContext'
 import { useToast } from '../contexts/ToastContext'
 import { listLoginProfiles, signIn } from '../lib/api'
+import { isTurnstileConfigured } from '../lib/turnstile'
 
 export function LoginPage() {
-  const { user, configured } = useAuth()
+  const { user, configured, isOnline } = useAuth()
   const { showToast } = useToast()
+  const turnstileEnabled = isTurnstileConfigured()
+  const turnstileRef = useRef<TurnstileWidgetHandle | null>(null)
+  const submittingRef = useRef(false)
   const [selectedId, setSelectedId] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+  const [captchaToken, setCaptchaToken] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const profilesQuery = useQuery({ queryKey: ['login-profiles'], queryFn: listLoginProfiles, enabled: configured })
   useEffect(() => {
@@ -20,20 +26,36 @@ export function LoginPage() {
 
   if (user) return <Navigate to="/" replace />
   const selected = profilesQuery.data?.find((profile) => profile.id === selectedId)
+  const submitDisabled = !selected || submitting || (turnstileEnabled && !captchaToken)
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault()
+    if (submittingRef.current) return
     if (!selected || !password) {
       showToast('请选择账号并输入口令。', 'error')
       return
     }
+    if (turnstileEnabled && !captchaToken) {
+      showToast('请先完成安全验证后再登录。', 'error')
+      return
+    }
+    submittingRef.current = true
     setSubmitting(true)
     try {
-      await signIn(selected.login_email, password)
+      if (turnstileEnabled) {
+        await signIn(selected.login_email, password, captchaToken)
+      } else {
+        await signIn(selected.login_email, password)
+      }
       showToast(`欢迎回来，${selected.display_name}`, 'success')
     } catch (error) {
       showToast(error instanceof Error ? error.message : '登录失败', 'error')
     } finally {
+      if (turnstileEnabled) {
+        setCaptchaToken('')
+        turnstileRef.current?.reset()
+      }
+      submittingRef.current = false
       setSubmitting(false)
     }
   }
@@ -85,7 +107,16 @@ export function LoginPage() {
               <button type="button" onClick={() => setShowPassword((value) => !value)} disabled={!selected || submitting} aria-label={showPassword ? '隐藏口令' : '显示口令'}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
           </label>
-          <button className="button button--primary button--wide" type="submit" disabled={!selected || submitting}>
+          {configured && turnstileEnabled ? (
+            <TurnstileWidget
+              ref={turnstileRef}
+              action="login"
+              onTokenChange={setCaptchaToken}
+              offline={isOnline === false}
+              className="login-turnstile"
+            />
+          ) : null}
+          <button className="button button--primary button--wide" type="submit" disabled={submitDisabled}>
             {submitting ? <><LoaderCircle className="spin" size={18} />正在进入…</> : '进入我们的手账'}
           </button>
           <p className="login-card__hint">登录状态会安全保留在这台设备上。忘记口令时由管理员在后台重置。</p>

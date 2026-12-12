@@ -35,6 +35,7 @@ Copy-Item .env.example .env.local
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
+VITE_TURNSTILE_SITE_KEY=0x4AAAAAA_REPLACE_ME
 VITE_BASE_PATH=/
 ```
 
@@ -55,7 +56,7 @@ npm run build
 ## 首次部署
 
 1. 按 [部署指南](docs/deployment.md) 创建托管 Supabase 项目、应用迁移并初始化两个固定账号。
-2. 在 GitHub 仓库中配置两个公开变量：`VITE_SUPABASE_URL` 和 `VITE_SUPABASE_PUBLISHABLE_KEY`。
+2. 在 GitHub 仓库中配置三个公开变量：`VITE_SUPABASE_URL`、`VITE_SUPABASE_PUBLISHABLE_KEY` 和 `VITE_TURNSTILE_SITE_KEY`（Cloudflare Turnstile Site Key），并在 Supabase Auth 服务端开启 Turnstile CAPTCHA 保护（配置配套 Secret Key）。
 3. 将 GitHub Pages 的发布源设为 **GitHub Actions**，推送 `main` 分支。
 4. 按 [运维指南](docs/operations.md) 验证权限、定时清理和首次导出。
 
