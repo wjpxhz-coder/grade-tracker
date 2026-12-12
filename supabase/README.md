@@ -187,7 +187,7 @@ npx supabase functions deploy generate-growth-letter --use-api
 }
 ```
 
-函数优先调用 OpenAI 兼容的 `/v1/responses` 或 `/v1/chat/completions`，以 `detail=high` 分析单图、使用严格 JSON Schema、`max_tokens=2048` 且 `store=false`。只有端点返回 404 或明确说明不支持 Responses API 时才回退 `/v1/chat/completions`；鉴权失败、限流、服务端错误和超时都不会回退或自动重试，避免重复计费。原图/base64、请求体、API key 和供应商响应正文不会写入日志。
+函数优先调用 OpenAI 兼容的 `/v1/responses` 或 `/v1/chat/completions`，以 `detail=high` 分析单图、使用严格 JSON Schema、`max_tokens=8192`（为 `agnes-2.5-flash` 的内置推理 token 与结构化 JSON 留足余量）且 `store=false`。只有端点返回 404 或明确说明不支持 Responses API 时才回退 `/v1/chat/completions`；鉴权失败、限流、服务端错误和超时都不会回退或自动重试，避免重复计费。原图/base64、请求体、API key 和供应商响应正文不会写入日志。
 
 常见顶层错误码：`unauthorized`、`origin_not_allowed`、`exam_forbidden`、`exam_not_found`、`invalid_attachment_selection`、`too_many_attachments`、`server_not_configured`、`daily_rate_limited` 与 `provider_error`。单图错误会出现在对应 item 的 `error`，其他图片仍可继续时返回 HTTP 200；全部图片均因限流或供应商失败时分别返回 HTTP 429 或 HTTP 502。
 
